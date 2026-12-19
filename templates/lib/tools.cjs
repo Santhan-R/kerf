@@ -45,27 +45,32 @@ function getPortableCcachePath() {
 function getVolumeFileSystem(targetPath) {
   if (process.platform !== "win32" || !targetPath) return null;
   const resolved = path.resolve(targetPath);
-  const driveMatch = resolved.match(/^([A-Za-z]:)/);
+  const driveMatch = resolved.match(/^([A-Za-z]):/);
   if (!driveMatch) return null;
-  const drive = driveMatch[1].toUpperCase();
-  if (volumeFsCache.has(drive)) return volumeFsCache.get(drive);
+  const driveLetter = driveMatch[1].toUpperCase();
+  if (volumeFsCache.has(driveLetter)) return volumeFsCache.get(driveLetter);
 
   let fsName = null;
   try {
-    const res = spawnSync("fsutil", ["fsinfo", "volumeinfo", `${drive}\\`], {
-      encoding: "utf8",
-      timeout: 3000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const match = String(res.stdout || "").match(/File System Name\s*:\s*(\S+)/i);
-    if (match) {
-      fsName = match[1].trim();
+    // Non-elevated Windows check via Get-Volume (works without Admin, unlike fsutil).
+    const res = spawnSync(
+      "powershell",
+      ["-NoProfile", "-Command", `(Get-Volume -DriveLetter '${driveLetter}').FileSystemType`],
+      {
+        encoding: "utf8",
+        timeout: 4000,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const out = String(res.stdout || "").trim();
+    if (res.status === 0 && out && /^[A-Za-z0-9]+$/.test(out)) {
+      fsName = out;
     }
   } catch {
     fsName = null;
   }
 
-  volumeFsCache.set(drive, fsName);
+  volumeFsCache.set(driveLetter, fsName);
   return fsName;
 }
 

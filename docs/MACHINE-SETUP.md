@@ -30,7 +30,7 @@ After restarting your terminal, run:
 node ./tools/android-kit/cli.cjs doctor
 ```
 
-`doctor` checks `fsutil fsinfo volumeinfo` for every path and tags them `[ReFS Dev Drive]` vs `[NTFS]`:
+`doctor` checks each volume's filesystem (`Get-Volume` on Windows, no admin required) and tags paths `[ReFS Dev Drive]` vs `[NTFS]`:
 - If **all** build & cache paths live on a ReFS Dev Drive, `doctor` confirms async AV mode is active and omits Defender exclusion boilerplate.
 - If any path still lives on NTFS (e.g. `C:\Users\...`), `doctor` prints the exact `Add-MpPreference -ExclusionPath ...` command for **only** those non-Dev-Drive paths.
 
