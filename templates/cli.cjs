@@ -142,14 +142,25 @@ function syncKeystoreAndServices(cfg) {
 }
 
 function runGradle(androidDir, args, env) {
+  const effectiveArgs = [...args];
+  if (
+    process.platform === "win32" &&
+    isDevDrivePath(androidDir) &&
+    !effectiveArgs.includes("--watch-fs") &&
+    !effectiveArgs.includes("--no-watch-fs")
+  ) {
+    // Gradle's native file watcher throws ERROR_INVALID_FUNCTION (error = 1) on Windows ReFS Dev Drives.
+    effectiveArgs.push("--no-watch-fs");
+  }
+
   const result =
     process.platform === "win32"
-      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", getGradlew(androidDir), ...args], {
+      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", getGradlew(androidDir), ...effectiveArgs], {
           cwd: androidDir,
           env,
           stdio: "inherit",
         })
-      : spawnSync("./gradlew", args, {
+      : spawnSync("./gradlew", effectiveArgs, {
           cwd: androidDir,
           env,
           stdio: "inherit",

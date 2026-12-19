@@ -36,6 +36,7 @@ node ./tools/android-kit/cli.cjs doctor
 
 ### Other Windows-Specific Optimizations Handled Automatically
 
+- **ReFS Dev Drive Gradle File-Watching Guard (`--no-watch-fs`):** Gradle's native VFS watcher (`org.gradle.vfs.watch=true`) throws `NativeException: Couldn't add watch, error = 1` on Windows ReFS volumes. `cli.cjs` automatically detects ReFS via `isDevDrivePath()` and passes `--no-watch-fs` at runtime on ReFS drives while keeping `org.gradle.vfs.watch=true` enabled for NTFS, macOS, and Linux.
 - **Windows Long Paths:** Enable system long paths once (`LongPathsEnabled = 1` in `HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem` + `git config --global core.longpaths true`). The kit also injects `-DCMAKE_OBJECT_PATH_MAX=1024` and auto-upgrades Android SDK's CMake `3.22.1` `ninja.exe` to `>= 1.12.1`.
 - **Spaces in usernames:** If `ccache.exe` lives under a path with spaces (e.g. `C:\Users\First Last\.cache\...`), the kit omits `-PandroidCompilerLauncher=...` from the `cmd.exe` command line and passes it safely via the `ANDROID_COMPILER_LAUNCHER` environment variable instead.
 - **Portable `ccache` without Scoop/Winget:** Auto-downloaded from official GitHub Releases via built-in `fetch()` and extracted with Windows's built-in `tar.exe` (bsdtar).
