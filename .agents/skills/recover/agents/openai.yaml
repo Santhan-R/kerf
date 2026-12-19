@@ -1,0 +1,4 @@
+interface:
+  display_name: "Recover"
+  short_description: "Diagnose and recover failing expo-android-kit workflows"
+  default_prompt: "Use $recover to diagnose and fix the failing expo-android-kit test or workflow."

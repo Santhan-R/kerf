@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review"
+  short_description: "Review expo-android-kit changes for safety and compatibility"
+  default_prompt: "Use $review to review the current expo-android-kit changes."

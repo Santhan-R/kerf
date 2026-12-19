@@ -1,0 +1,4 @@
+interface:
+  display_name: "Remember"
+  short_description: "Restore or save expo-android-kit session checkpoints"
+  default_prompt: "Use $remember to restore or save the current expo-android-kit checkpoint."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Architect"
+  short_description: "Plan expo-android-kit modules and optimizations"
+  default_prompt: "Use $architect to plan the next expo-android-kit module or optimization."
