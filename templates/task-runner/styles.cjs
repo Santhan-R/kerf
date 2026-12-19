@@ -1,7 +1,8 @@
 /**
- * lib/task-runner/styles.js
+ * task-runner/styles.cjs
  *
- * Zero-dependency ANSI color, box-drawing, and layout helpers for the interactive TUI.
+ * Zero-dependency ANSI color, box-drawing, and layout helpers (owned by your repo).
+ * Edit the RGB values below to match your project's brand palette.
  */
 
 const colors = {
@@ -88,7 +89,6 @@ function renderBanner(width, { title = "TASK HUB", subtitle = "" } = {}) {
   );
 
   lines.push(`${colors.accentDark}${symbols.box.bl}${fillH}${symbols.box.br}${colors.reset}`);
-
   return lines;
 }
 

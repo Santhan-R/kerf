@@ -1,9 +1,10 @@
 /**
- * lib/tools.js
+ * lib/tools.cjs
  *
- * Android SDK, Ninja long-path check (>= 1.12.1), compiler cache resolution
- * (ccache preferred over sccache for Clang PCH hit rate), and zero-Scoop
- * portable ccache v4.14.4 installer.
+ * Android SDK, Ninja long-path check (>= 1.12.1), cross-repo compiler cache
+ * resolution (ccache with CCACHE_NOHASHDIR + CCACHE_BASEDIR preferred over sccache),
+ * Dev Drive (ReFS) detection, and portable ccache installer using built-in fetch()
+ * (works natively in both Node 18+ and Bun).
  */
 
 const { spawnSync } = require("node:child_process");
@@ -14,6 +15,8 @@ const path = require("node:path");
 const MIN_NINJA_VERSION = "1.12.1";
 const TARGET_NINJA_VERSION = process.env.NINJA_VERSION?.trim() || "1.13.2";
 const DEFAULT_CCACHE_VERSION = process.env.CCACHE_VERSION?.trim() || "4.14.4";
+
+const volumeFsCache = new Map();
 
 function getToolsCacheRoot() {
   const explicit =
@@ -37,6 +40,38 @@ function getDefaultCcacheDir() {
 function getPortableCcachePath() {
   const exe = process.platform === "win32" ? "ccache.exe" : "ccache";
   return path.join(getToolsCacheRoot(), "bin", exe);
+}
+
+function getVolumeFileSystem(targetPath) {
+  if (process.platform !== "win32" || !targetPath) return null;
+  const resolved = path.resolve(targetPath);
+  const driveMatch = resolved.match(/^([A-Za-z]:)/);
+  if (!driveMatch) return null;
+  const drive = driveMatch[1].toUpperCase();
+  if (volumeFsCache.has(drive)) return volumeFsCache.get(drive);
+
+  let fsName = null;
+  try {
+    const res = spawnSync("fsutil", ["fsinfo", "volumeinfo", `${drive}\\`], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const match = String(res.stdout || "").match(/File System Name\s*:\s*(\S+)/i);
+    if (match) {
+      fsName = match[1].trim();
+    }
+  } catch {
+    fsName = null;
+  }
+
+  volumeFsCache.set(drive, fsName);
+  return fsName;
+}
+
+function isDevDrivePath(targetPath) {
+  const fsName = getVolumeFileSystem(targetPath);
+  return Boolean(fsName && fsName.toUpperCase() === "REFS");
 }
 
 function findAndroidSdk() {
@@ -138,25 +173,30 @@ function findExecutableOnPath(name) {
   );
 }
 
-function buildCcacheEnv(baseEnv = process.env) {
+function buildCcacheEnv(baseEnv = process.env, { projectRoot = null } = {}) {
   const ccacheDir = baseEnv.CCACHE_DIR?.trim() || getDefaultCcacheDir();
-  return {
+  const env = {
     CCACHE_SLOPPINESS:
       baseEnv.CCACHE_SLOPPINESS || "pch_defines,time_macros,include_file_mtime,include_file_ctime",
     CCACHE_COMPRESS: baseEnv.CCACHE_COMPRESS || "true",
     CCACHE_COMPRESSLEVEL: baseEnv.CCACHE_COMPRESSLEVEL || "6",
     CCACHE_MAXSIZE: baseEnv.CCACHE_MAXSIZE || "5G",
+    CCACHE_NOHASHDIR: baseEnv.CCACHE_NOHASHDIR || "true",
     CCACHE_DIR: ccacheDir,
   };
+  if (projectRoot && !baseEnv.CCACHE_BASEDIR) {
+    env.CCACHE_BASEDIR = path.resolve(projectRoot);
+  }
+  return env;
 }
 
-function makeLauncher(name, launcherPath) {
+function makeLauncher(name, launcherPath, { projectRoot = null } = {}) {
   if (name === "ccache") {
     return {
       name: "ccache",
       path: launcherPath,
       version: getExecutableVersion(launcherPath, ["--version"]),
-      env: buildCcacheEnv(process.env),
+      env: buildCcacheEnv(process.env, { projectRoot }),
     };
   }
   return {
@@ -165,14 +205,6 @@ function makeLauncher(name, launcherPath) {
     version: getExecutableVersion(launcherPath, ["--version"]),
     env: {},
   };
-}
-
-function findCcache() {
-  const onPath = findExecutableOnPath("ccache");
-  if (onPath) return onPath;
-  const portable = getPortableCcachePath();
-  if (fs.existsSync(portable)) return portable;
-  return null;
 }
 
 function resolveCcacheReleaseAsset(version) {
@@ -197,110 +229,91 @@ function getPortableCcacheMetaPath() {
   return path.join(getToolsCacheRoot(), "bin", "ccache.meta.json");
 }
 
-function fetchLatestCcacheVersion() {
+async function downloadFile(url, destPath, timeoutMs = 90000) {
+  if (!url.startsWith("https://")) {
+    throw new Error(`Refusing non-HTTPS download: ${url}`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = spawnSync(
-      process.platform === "win32" ? "powershell" : "curl",
-      process.platform === "win32"
-        ? [
-            "-NoProfile",
-            "-Command",
-            "(Invoke-RestMethod -Uri 'https://api.github.com/repos/ccache/ccache/releases/latest' -TimeoutSec 8).tag_name",
-          ]
-        : ["-fsSL", "--max-time", "8", "https://api.github.com/repos/ccache/ccache/releases/latest"],
-      { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    if (res.status !== 0 || !res.stdout) return null;
-    const raw = res.stdout.trim();
-    const tagMatch = raw.match(/"tag_name"\s*:\s*"v?(\d+\.\d+\.\d+)"/) || raw.match(/^v?(\d+\.\d+\.\d+)$/);
-    return tagMatch ? tagMatch[1] : null;
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { "User-Agent": "expo-android-kit" },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} downloading ${url}`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(destPath, buf);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLatestCcacheVersion() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch("https://api.github.com/repos/ccache/ccache/releases/latest", {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "expo-android-kit",
+      },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const match = String(data?.tag_name || "").match(/^v?(\d+\.\d+\.\d+)$/);
+    return match ? match[1] : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-function resolveCompilerCacheLauncher({ autoInstall = false } = {}) {
-  const forced = process.env.ANDROID_CMAKE_CACHE?.trim().toLowerCase();
-  if (forced === "none" || forced === "off" || forced === "0" || forced === "false") {
-    return null;
-  }
+function extractArchive(archivePath, extractDir, format) {
+  fs.mkdirSync(extractDir, { recursive: true });
+  if (format === "zip") {
+    // Windows 10/11 ships bsdtar (`tar.exe`) which extracts .zip natively without PowerShell interpolation.
+    const tarRes = spawnSync("tar", ["-xf", archivePath, "-C", extractDir], {
+      encoding: "utf8",
+      timeout: 60000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (tarRes.status === 0) return;
 
-  if (forced === "sccache") {
-    const found = findExecutableOnPath("sccache");
-    if (!found) {
-      console.warn("[Android Tools] ANDROID_CMAKE_CACHE=sccache requested, but sccache was not found on PATH.");
-      return null;
-    }
-    return makeLauncher("sccache", found);
-  }
-
-  const allowAuto =
-    autoInstall &&
-    process.env.EAK_NO_AUTO_CCACHE !== "1" &&
-    process.env.EXPO_ANDROID_KIT_NO_AUTO_CCACHE !== "1" &&
-    process.env.CI !== "true";
-
-  // 1. System ccache on PATH takes priority (respects Scoop/Homebrew/apt installs).
-  const onPath = findExecutableOnPath("ccache");
-  if (onPath) {
-    return makeLauncher("ccache", onPath);
-  }
-
-  // 2. Portable ccache in tools cache dir (auto-upgrades if kit bumps DEFAULT_CCACHE_VERSION).
-  const portable = getPortableCcachePath();
-  if (fs.existsSync(portable)) {
-    if (allowAuto) {
-      const currentVer = getExecutableVersion(portable, ["--version"]);
-      if (currentVer && compareSemver(currentVer, DEFAULT_CCACHE_VERSION) < 0) {
-        try {
-          installPortableCcache({ version: DEFAULT_CCACHE_VERSION });
-        } catch (err) {
-          console.warn(
-            `[Android Tools] Could not auto-upgrade portable ccache (${err.message}). Keeping existing binary.`,
-          );
-        }
-      }
-    }
-    return makeLauncher("ccache", portable);
-  }
-
-  // 3. Zero-setup cross-platform auto-bootstrap on first build (Windows/macOS/Linux).
-  if (allowAuto && resolveCcacheReleaseAsset(DEFAULT_CCACHE_VERSION)) {
-    try {
-      const installed = installPortableCcache({ version: DEFAULT_CCACHE_VERSION });
-      if (installed.installed && installed.path) {
-        return makeLauncher("ccache", installed.path);
-      }
-    } catch (err) {
-      console.warn(
-        `[Android Tools] Portable ccache auto-install skipped (${err.message}). Continuing without it...`,
+    if (process.platform === "win32") {
+      const psRes = spawnSync(
+        "powershell",
+        [
+          "-NoProfile",
+          "-Command",
+          "Expand-Archive -LiteralPath $env:EAK_ARC_SRC -DestinationPath $env:EAK_ARC_DST -Force",
+        ],
+        {
+          encoding: "utf8",
+          timeout: 60000,
+          env: { ...process.env, EAK_ARC_SRC: archivePath, EAK_ARC_DST: extractDir },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
+      if (psRes.status === 0) return;
+      throw new Error(psRes.stderr?.trim() || "Failed to extract zip archive");
     }
+    throw new Error(tarRes.stderr?.trim() || "Failed to extract zip archive");
   }
 
-  if (forced === "ccache") {
-    console.warn(
-      "[Android Tools] ANDROID_CMAKE_CACHE=ccache requested, but ccache was not found. Run `eak doctor --install-ccache`.",
-    );
-    return null;
+  const tarRes = spawnSync("tar", ["-xzf", archivePath, "-C", extractDir], {
+    encoding: "utf8",
+    timeout: 60000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (tarRes.status !== 0) {
+    throw new Error(tarRes.stderr?.trim() || "Failed to extract tar.gz archive");
   }
-
-  // 4. Fallback to sccache on PATH if ccache is unavailable.
-  const sccachePath = findExecutableOnPath("sccache");
-  if (sccachePath) {
-    return makeLauncher("sccache", sccachePath);
-  }
-  return null;
-}
-
-function getCompilerLauncherGradleArgs(launcher = resolveCompilerCacheLauncher()) {
-  if (!launcher) return [];
-  // On Windows with shell:true, spaces in user paths would be split by cmd.exe;
-  // ANDROID_COMPILER_LAUNCHER env var is always set and safely read by Gradle.
-  if (process.platform === "win32" && /\s/.test(launcher.path)) {
-    return [];
-  }
-  return [`-PandroidCompilerLauncher=${launcher.path}`];
 }
 
 function findFileRecursive(dir, targetName) {
@@ -318,10 +331,10 @@ function findFileRecursive(dir, targetName) {
   return null;
 }
 
-function installPortableCcache({ version = DEFAULT_CCACHE_VERSION, latest = false } = {}) {
+async function installPortableCcache({ version = DEFAULT_CCACHE_VERSION, latest = false } = {}) {
   let targetVersion = version;
   if (latest) {
-    const fetched = fetchLatestCcacheVersion();
+    const fetched = await fetchLatestCcacheVersion();
     if (fetched) {
       targetVersion = fetched;
     }
@@ -345,47 +358,11 @@ function installPortableCcache({ version = DEFAULT_CCACHE_VERSION, latest = fals
 
   fs.mkdirSync(binDir, { recursive: true });
   fs.rmSync(tempRoot, { recursive: true, force: true });
-  fs.mkdirSync(extractDir, { recursive: true });
 
   try {
     console.log(`[Android Tools] Downloading portable ccache v${targetVersion} (${release.asset})...`);
-    if (process.platform === "win32") {
-      const dlCmd = `$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '${url}' -OutFile '${archivePath}'`;
-      const dlResult = spawnSync("powershell", ["-NoProfile", "-Command", dlCmd], {
-        encoding: "utf8",
-        timeout: 120000,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (dlResult.status !== 0 || !fs.existsSync(archivePath)) {
-        throw new Error(dlResult.stderr?.trim() || `Download failed from ${url}`);
-      }
-      const extractCmd = `Expand-Archive -Path '${archivePath}' -DestinationPath '${extractDir}' -Force`;
-      const exResult = spawnSync("powershell", ["-NoProfile", "-Command", extractCmd], {
-        encoding: "utf8",
-        timeout: 60000,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (exResult.status !== 0) {
-        throw new Error(exResult.stderr?.trim() || "Failed to extract ccache archive");
-      }
-    } else {
-      const dlResult = spawnSync("curl", ["-fsSL", "--max-time", "90", "-o", archivePath, url], {
-        encoding: "utf8",
-        timeout: 100000,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (dlResult.status !== 0 || !fs.existsSync(archivePath)) {
-        throw new Error(dlResult.stderr?.trim() || `Download failed from ${url}`);
-      }
-      const exResult = spawnSync("tar", ["-xzf", archivePath, "-C", extractDir], {
-        encoding: "utf8",
-        timeout: 60000,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (exResult.status !== 0) {
-        throw new Error(exResult.stderr?.trim() || "Failed to extract ccache tarball");
-      }
-    }
+    await downloadFile(url, archivePath, 120000);
+    extractArchive(archivePath, extractDir, release.format);
 
     const extractedExe = findFileRecursive(extractDir, release.exe);
     if (!extractedExe) {
@@ -417,6 +394,88 @@ function installPortableCcache({ version = DEFAULT_CCACHE_VERSION, latest = fals
   }
 }
 
+async function resolveCompilerCacheLauncher({ autoInstall = false, projectRoot = null } = {}) {
+  const forced = process.env.ANDROID_CMAKE_CACHE?.trim().toLowerCase();
+  if (forced === "none" || forced === "off" || forced === "0" || forced === "false") {
+    return null;
+  }
+
+  if (forced === "sccache") {
+    const found = findExecutableOnPath("sccache");
+    if (!found) {
+      console.warn("[Android Tools] ANDROID_CMAKE_CACHE=sccache requested, but sccache was not found on PATH.");
+      return null;
+    }
+    return makeLauncher("sccache", found, { projectRoot });
+  }
+
+  const allowAuto =
+    autoInstall &&
+    process.env.EAK_NO_AUTO_CCACHE !== "1" &&
+    process.env.EXPO_ANDROID_KIT_NO_AUTO_CCACHE !== "1" &&
+    process.env.CI !== "true";
+
+  // 1. System ccache on PATH takes priority.
+  const onPath = findExecutableOnPath("ccache");
+  if (onPath) {
+    return makeLauncher("ccache", onPath, { projectRoot });
+  }
+
+  // 2. Portable ccache in tools cache dir (auto-upgrades if kit bumps DEFAULT_CCACHE_VERSION).
+  const portable = getPortableCcachePath();
+  if (fs.existsSync(portable)) {
+    if (allowAuto) {
+      const currentVer = getExecutableVersion(portable, ["--version"]);
+      if (currentVer && compareSemver(currentVer, DEFAULT_CCACHE_VERSION) < 0) {
+        try {
+          await installPortableCcache({ version: DEFAULT_CCACHE_VERSION });
+        } catch (err) {
+          console.warn(
+            `[Android Tools] Could not auto-upgrade portable ccache (${err.message}). Keeping existing binary.`,
+          );
+        }
+      }
+    }
+    return makeLauncher("ccache", portable, { projectRoot });
+  }
+
+  // 3. Zero-setup cross-platform auto-bootstrap on first build.
+  if (allowAuto && resolveCcacheReleaseAsset(DEFAULT_CCACHE_VERSION)) {
+    try {
+      const installed = await installPortableCcache({ version: DEFAULT_CCACHE_VERSION });
+      if (installed.installed && installed.path) {
+        return makeLauncher("ccache", installed.path, { projectRoot });
+      }
+    } catch (err) {
+      console.warn(
+        `[Android Tools] Portable ccache auto-install skipped (${err.message}). Continuing without it...`,
+      );
+    }
+  }
+
+  if (forced === "ccache") {
+    console.warn(
+      "[Android Tools] ANDROID_CMAKE_CACHE=ccache requested, but ccache was not found. Run `doctor --install-ccache`.",
+    );
+    return null;
+  }
+
+  // 4. Fallback to sccache on PATH if ccache is unavailable.
+  const sccachePath = findExecutableOnPath("sccache");
+  if (sccachePath) {
+    return makeLauncher("sccache", sccachePath, { projectRoot });
+  }
+  return null;
+}
+
+function getCompilerLauncherGradleArgs(launcher) {
+  if (!launcher) return [];
+  if (process.platform === "win32" && /\s/.test(launcher.path)) {
+    return [];
+  }
+  return [`-PandroidCompilerLauncher=${launcher.path}`];
+}
+
 function getCcacheStats(launcher) {
   if (!launcher || launcher.name !== "ccache") return null;
   try {
@@ -433,41 +492,23 @@ function getCcacheStats(launcher) {
   }
 }
 
-function downloadAndInstallNinjaWin(ninjaPath, targetVersion) {
+async function downloadAndInstallNinjaWin(ninjaPath, targetVersion) {
   const dir = path.dirname(ninjaPath);
   const zipPath = path.join(dir, `ninja-${targetVersion}-temp.zip`);
   const url = `https://github.com/ninja-build/ninja/releases/download/v${targetVersion}/ninja-win.zip`;
   try {
-    const dlResult = spawnSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        `$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '${url}' -OutFile '${zipPath}'`,
-      ],
-      { encoding: "utf8", timeout: 60000 },
-    );
-    if (dlResult.status !== 0 || !fs.existsSync(zipPath)) {
-      throw new Error(`Failed to download Ninja v${targetVersion} from ${url}`);
-    }
+    await downloadFile(url, zipPath, 60000);
     const backupPath = `${ninjaPath}.bak`;
     if (fs.existsSync(ninjaPath) && !fs.existsSync(backupPath)) {
       fs.copyFileSync(ninjaPath, backupPath);
     }
-    const exResult = spawnSync(
-      "powershell",
-      ["-NoProfile", "-Command", `Expand-Archive -Path '${zipPath}' -DestinationPath '${dir}' -Force`],
-      { encoding: "utf8", timeout: 15000 },
-    );
-    if (exResult.status !== 0) {
-      throw new Error(`Failed to extract Ninja into ${dir}`);
-    }
+    extractArchive(zipPath, dir, "zip");
   } finally {
     fs.rmSync(zipPath, { force: true });
   }
 }
 
-function ensureAndroidTools() {
+async function ensureAndroidTools() {
   if (process.platform !== "win32") {
     return { ok: true };
   }
@@ -488,7 +529,6 @@ function ensureAndroidTools() {
       return { ok: true, sdkPath, ninjaVersion: currentVersion };
     }
 
-    // Try borrowing a newer Ninja from another installed SDK CMake directory first.
     const newerVersions = listInstalledCmakeVersions(sdkPath).filter((v) => v !== "3.22.1");
     for (const ver of newerVersions) {
       const candidate = path.join(sdkPath, "cmake", ver, "bin", "ninja.exe");
@@ -510,7 +550,7 @@ function ensureAndroidTools() {
     console.log(
       `[Android Tools] Older Ninja detected (${currentVersion || "unknown"}). Installing Ninja v${TARGET_NINJA_VERSION}...`,
     );
-    downloadAndInstallNinjaWin(cmake322Ninja, TARGET_NINJA_VERSION);
+    await downloadAndInstallNinjaWin(cmake322Ninja, TARGET_NINJA_VERSION);
     const updatedVersion = getNinjaVersion(cmake322Ninja);
     console.log(`[Android Tools] Installed Ninja ${updatedVersion || TARGET_NINJA_VERSION} for CMake 3.22.1.`);
     return { ok: true, sdkPath, ninjaVersion: updatedVersion, upgraded: true };
@@ -521,11 +561,17 @@ function ensureAndroidTools() {
 }
 
 function getDefenderExclusionSnippet(projectRoot) {
-  const sdkPath = findAndroidSdk() || path.join(process.env.LOCALAPPDATA || "C:\\Users\\<you>\\AppData\\Local", "Android", "Sdk");
+  const sdkPath =
+    findAndroidSdk() ||
+    path.join(process.env.LOCALAPPDATA || "C:\\Users\\<you>\\AppData\\Local", "Android", "Sdk");
   const gradleHome = process.env.GRADLE_USER_HOME || path.join(os.homedir(), ".gradle");
   const ccacheDir = getDefaultCcacheDir();
-  const paths = [...new Set([projectRoot, sdkPath, gradleHome, ccacheDir].filter(Boolean))];
-  return `Add-MpPreference -ExclusionPath ${paths.map((p) => `"${p}"`).join(", ")}`;
+  const candidates = [...new Set([projectRoot, sdkPath, gradleHome, ccacheDir].filter(Boolean))];
+  const nonDevDrive = candidates.filter((p) => !isDevDrivePath(p));
+  if (nonDevDrive.length === 0) {
+    return null;
+  }
+  return `Add-MpPreference -ExclusionPath ${nonDevDrive.map((p) => `"${p}"`).join(", ")}`;
 }
 
 module.exports = {
@@ -535,12 +581,15 @@ module.exports = {
   getToolsCacheRoot,
   getDefaultCcacheDir,
   getPortableCcachePath,
+  getVolumeFileSystem,
+  isDevDrivePath,
   findAndroidSdk,
   compareSemver,
   listInstalledCmakeVersions,
   resolveCmakeVersion,
   getNinjaVersion,
   getExecutableVersion,
+  buildCcacheEnv,
   resolveCompilerCacheLauncher,
   getCompilerLauncherGradleArgs,
   installPortableCcache,

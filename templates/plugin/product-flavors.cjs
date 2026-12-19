@@ -1,15 +1,9 @@
 /**
- * plugin/product-flavors.js
+ * plugin/product-flavors.cjs
  *
- * Configures Android productFlavors (dev/uat/prod by default) on the `env`
- * dimension so switching environments never invalidates `android/` or re-runs
- * `expo prebuild`:
- * - Adds `debuggableVariants` inside `react { ... }`
- * - Adds configuration-cache-safe `sbkmNativeFingerprint` manifest placeholder
- * - Adds `flavorDimensions` + `productFlavors` with `applicationIdSuffix` and `appScheme`
- * - Optionally configures `buildTypes.release` to sign with `signingConfigs.debug`
- * - Updates `AndroidManifest.xml` to use `${appScheme}` and `${sbkmNativeFingerprint}`
- * - Writes byte-compared per-flavor `res/values/strings.xml` and `google-services.json`
+ * Injects configuration-cache-safe `eakNativeFingerprint` manifest metadata
+ * (for all apps) and optional Android `productFlavors` (dev/uat/prod) so
+ * switching environments never invalidates `android/` or re-runs `expo prebuild`.
  */
 
 const fs = require("node:fs");
@@ -68,11 +62,9 @@ function patchReactDebuggableVariants(contents, flavorNames) {
   if (/^\s*debuggableVariants\s*=\s*\[[^\]]*\]/m.test(contents)) {
     return contents.replace(/^\s*debuggableVariants\s*=\s*\[[^\]]*\]/m, `    ${line}`);
   }
-
   if (/^\s*\/\/\s*debuggableVariants\s*=\s*\[[^\]]*\]/m.test(contents)) {
     return contents.replace(/^\s*\/\/\s*debuggableVariants\s*=\s*\[[^\]]*\]/m, `    ${line}`);
   }
-
   return contents.replace(/(react\s*\{)/, `$1\n    ${line}`);
 }
 
@@ -112,7 +104,6 @@ function buildProductFlavorsBlock({ dimension, environments, baseScheme }) {
       lines.push(`            applicationIdSuffix "${cfg.applicationIdSuffix}"`);
     }
     const scheme = `${baseScheme}${cfg.schemeSuffix || ""}`;
-    // Mutate map rather than replacing it so `sbkmNativeFingerprint` from defaultConfig is preserved.
     lines.push(`            manifestPlaceholders += [appScheme: "${scheme}"]`);
     return `        ${name} {\n${lines.join("\n")}\n        }`;
   });
@@ -141,7 +132,6 @@ function patchProductFlavors(contents, flavorConfig) {
     return contents.replace(legacyRegex, block);
   }
 
-  // Insert right before `signingConfigs {` inside `android { ... }`.
   if (/[ \t]*signingConfigs\s*\{/.test(contents)) {
     return contents.replace(/([ \t]*signingConfigs\s*\{)/, `${block}\n$1`);
   }
@@ -196,8 +186,7 @@ function replaceSchemePlaceholders(mainActivity, baseScheme, environments) {
     if (!Array.isArray(filter.data)) continue;
     for (const data of filter.data) {
       const scheme = data.$?.["android:scheme"];
-      if (!scheme) continue;
-      if (scheme.startsWith("exp+")) continue;
+      if (!scheme || scheme.startsWith("exp+")) continue;
       if (candidateSchemes.has(scheme) || scheme === "${appScheme}") {
         data.$["android:scheme"] = "${appScheme}";
         replaced = true;
@@ -205,7 +194,6 @@ function replaceSchemePlaceholders(mainActivity, baseScheme, environments) {
     }
   }
 
-  // Fallback: if Expo config had an extra scheme suffix not listed above, match `${baseScheme}-*`.
   if (!replaced) {
     for (const filter of mainActivity["intent-filter"]) {
       if (!Array.isArray(filter.data)) continue;

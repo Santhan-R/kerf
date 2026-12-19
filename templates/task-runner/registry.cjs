@@ -1,20 +1,20 @@
 /**
- * lib/task-runner/registry.js
+ * task-runner/registry.cjs
  *
  * Loads project task categories from:
- *   1. `eak.tasks.js` / `eak.tasks.cjs` / `scripts/task-runner/tasks.config.js`
- *   2. Auto-discovered `package.json` scripts (grouped by `//#` section headers or prefixes)
+ *   1. `eak.tasks.cjs` / `eak.tasks.js` / `scripts/task-runner/tasks.config.js`
+ *   2. Auto-discovered `package.json` scripts (grouped by `//#` headers or prefixes)
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { detectPackageManager } = require("../pm");
+const { detectPackageManager } = require("../lib/pm.cjs");
 
 const RUNNER_SCRIPT_NAMES = new Set(["s", "task", "menu"]);
 
 const CONFIG_CANDIDATES = [
-  "eak.tasks.js",
   "eak.tasks.cjs",
+  "eak.tasks.js",
   path.join("scripts", "task-runner", "tasks.config.js"),
 ];
 
@@ -51,7 +51,7 @@ function categorizeScript(name, command) {
   const lower = name.toLowerCase();
   const cmdLower = String(command || "").toLowerCase();
 
-  if (lower.startsWith("android") || cmdLower.includes("expo-android-kit") || cmdLower.includes("eak ")) {
+  if (lower.startsWith("android") || cmdLower.includes("cli.cjs")) {
     if (lower.startsWith("build:") || cmdLower.includes(" apk") || cmdLower.includes(" dev-apk")) {
       return { id: "build", name: "Release & APK Builds", icon: "📦" };
     }

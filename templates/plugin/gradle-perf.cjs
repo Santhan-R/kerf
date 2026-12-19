@@ -1,9 +1,10 @@
 /**
- * plugin/gradle-perf.js
+ * plugin/gradle-perf.cjs
  *
- * Tunes android/gradle.properties for Gradle 9.x and patches React Native's
- * legacy `["node", ...].execute(null, rootDir).text.trim()` calls inside
- * `android/app/build.gradle` to configuration-cache-safe `providers.exec`.
+ * Tunes android/gradle.properties for Gradle 9.x (JVM/Kotlin daemon heap,
+ * build cache, VFS watch, non-transitive R classes, Kotlin incremental/cache,
+ * unused AGP buildFeatures trimming) and patches React Native's legacy
+ * `["node", ...].execute(null, rootDir).text.trim()` calls to `providers.exec`.
  */
 
 const DEPRECATED_PROPERTIES = ["org.gradle.configuration-cache.warn-on-ignored-problems"];
@@ -27,11 +28,8 @@ function removeGradleProperty(properties, key) {
 
 function resolveConfigCacheSetting(setting) {
   if (typeof setting === "boolean") {
-    return { enabled: setting, problemsMode: setting ? null : null };
+    return { enabled: setting, problemsMode: null };
   }
-  // Empirically verified on Gradle 9.4.1 + AGP 9 + RN 0.88 / Expo 58:
-  // Strict mode hits 1 non-fatal third-party warning in react-native-keyboard-controller;
-  // with `problems=warn`, Gradle stores and reuses the configuration cache cleanly (7s).
   return { enabled: true, problemsMode: "warn" };
 }
 
@@ -44,7 +42,6 @@ function patchProvidersExec(gradleContents) {
     const endIdx = output.indexOf(marker, searchFrom);
     if (endIdx === -1) break;
 
-    // Walk backwards to find the matching '[' accounting for nested brackets and strings.
     let depth = 0;
     let startIdx = -1;
     let quote = null;
@@ -95,6 +92,7 @@ function withGradlePerf(config, options = {}) {
   const gradleOpts = options.gradle || {};
   const jvmArgs = gradleOpts.jvmArgs || "-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC";
   const kotlinDaemonJvmArgs = gradleOpts.kotlinDaemonJvmArgs || "-Xmx2g";
+  const disableUnusedBuildFeatures = gradleOpts.disableUnusedBuildFeatures !== false;
   const configCache = resolveConfigCacheSetting(gradleOpts.enableConfigCache ?? "auto");
 
   config = withGradleProperties(config, (configWithProps) => {
@@ -109,9 +107,19 @@ function withGradlePerf(config, options = {}) {
       ["org.gradle.parallel", "true"],
       ["org.gradle.caching", "true"],
       ["org.gradle.vfs.watch", "true"],
+      ["kotlin.incremental", "true"],
+      ["kotlin.caching.enabled", "true"],
       ["android.nonTransitiveRClass", "true"],
       ["org.gradle.configuration-cache", configCache.enabled ? "true" : "false"],
     ];
+
+    if (disableUnusedBuildFeatures) {
+      entries.push(
+        ["android.defaults.buildfeatures.aidl", "false"],
+        ["android.defaults.buildfeatures.renderscript", "false"],
+        ["android.defaults.buildfeatures.shaders", "false"],
+      );
+    }
 
     if (configCache.enabled && configCache.problemsMode) {
       entries.push(["org.gradle.configuration-cache.problems", configCache.problemsMode]);

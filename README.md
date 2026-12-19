@@ -1,134 +1,94 @@
 # expo-android-kit
 
-Zero-dependency Expo config plugin, CLI (`eak` / `expo-android-kit`), Babel plugin, and interactive TUI task runner for fast local Android builds and multi-environment development workflows on Windows, macOS, and Linux.
+A **shadcn-style**, zero-dependency Expo & Android build optimization kit.
 
-## What it provides
+Instead of locking build scripts, Gradle patches, and dev tools inside `node_modules`, `expo-android-kit` copies clean, readable `.cjs` modules directly into your repository (default: `tools/android-kit/`). **You own the code** — customize any file directly, commit it to git, and pull upstream improvements whenever you want with `diff` and `update`.
 
-- **Gradle tuning (`plugin/gradle-perf.js`)**: Parallelism, build cache, VFS watch, non-transitive R classes, JVM/Kotlin daemon heap tuning, configuration-cache-safe `providers.exec` patch for React Native's `react {}` block, and Gradle 9.x configuration-cache support.
-- **CMake & compiler cache (`plugin/cmake-cache.js`)**: Injects `-DCMAKE_OBJECT_PATH_MAX=1024`, wires `ccache` (preferred for Clang PCH hit rate) or `sccache` via configuration-cache-safe `project.providers` into both `:app` and native library subprojects, and adds `-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp` when using `ccache`.
-- **Optional Android `productFlavors` (`plugin/product-flavors.js`)**: Opt-in `dev`/`uat`/`prod` flavors on the `env` dimension, `debuggableVariants`, `${appScheme}` and `${eakNativeFingerprint}` manifest placeholders, and byte-compared per-flavor `strings.xml` and `google-services.json`.
-- **Shared debug keystore (`plugin/shared-keystore.js`)**: Optional byte-compared copy of a shared `debug.keystore` -> `android/app/debug.keystore` (never bumps mtime when identical) and optional debug-keystore release signing.
-- **Zero-setup portable `ccache`**: `eak doctor --install-ccache` (and automatic first-build bootstrap) installs portable `ccache` v4.14.4 into `~/.cache/expo-android-kit/bin` (override with `EAK_CACHE_DIR`).
-- **Flavor-invariant fingerprint & disk APK cache**: Switching `APP_ENV` never re-runs `expo prebuild`. Unchanged builds skip Gradle and `adb install` in seconds via device-installed fingerprint matching, or install from local disk APK cache via `--fastdeploy`.
-- **Multi-package-manager support (`lib/pm.js`)**: Auto-detects `bun`, `pnpm`, `yarn`, or `npm` from `packageManager` field or lockfiles (override with `EAK_PM`).
-- **Interactive TUI task runner (`eak menu`)**: Built-in searchable TUI for project scripts (`package.json` auto-discovery or custom `eak.tasks.js` / `scripts/task-runner/tasks.config.js`) with `--list`, `--sync`, and PowerShell/Zsh/Bash completions.
-- **Metro / Babel barrel optimizer (`expo-android-kit/babel`)**: Optional zero-dependency Babel plugin that rewrites `lucide-react-native` barrel imports to direct per-icon imports (no-ops automatically if `lucide-react-native` is not installed).
+## Philosophy
 
-## Installation
+Android, Gradle, AGP, React Native, and Expo internals shift every few months, and every project has its own quirks (flavors, signing, CI, TUI themes, custom scripts). Fighting a black-box `node_modules` package slows both humans and coding agents down.
 
-From a local directory:
+With `expo-android-kit`:
+- **Zero runtime dependency** in `package.json` or `node_modules` (~45 KB of plain `.cjs` files).
+- **Works in ESM (`"type": "module"`), CJS, and monorepos** without touching your root `package.json` `"type"` field.
+- **Works with `bun`, `pnpm`, `yarn`, and `npm`** — auto-detected from `packageManager` or lockfiles. Uses standard Web `fetch()` (Bun's native HTTP stack under Bun, Node's built-in undici under Node 18+).
+- **Safe upstream updates** — a SHA-256 `kit.json` manifest tracks original hashes so `update` fast-forwards untouched files and never clobbers your local customizations.
 
-```bash
-# bun / pnpm / yarn / npm
-bun add -d file:../expo-android-kit
-pnpm add -D file:../expo-android-kit
-npm install -D file:../expo-android-kit
-```
+## Quickstart
 
-Or from GitHub:
+Scaffold the full kit into your Expo repo:
 
 ```bash
-bun add -d github:<user>/expo-android-kit
+# Using local path (or github:<user>/expo-android-kit)
+bunx expo-android-kit init
+# or: npx expo-android-kit init
 ```
 
-## Configure `app.json`
+Or pick a preset / specific modules:
 
-Minimal setup (Gradle tuning + CMake `ccache` + device fingerprint skip):
+```bash
+# Minimal (Gradle tuning + CMake ccache + fast CLI, no flavors/TUI)
+npx expo-android-kit init --preset minimal
 
-```json
-{
-  "expo": {
-    "plugins": ["expo-android-kit"]
-  }
-}
+# Non-Expo / native Kotlin / Nitro-UI repos (CLI tools + ADB + TUI only)
+npx expo-android-kit init --preset native
+
+# Add a single module later (shadcn-style)
+npx expo-android-kit add task-runner babel-lucide
+
+# Custom target directory
+npx expo-android-kit init --dir scripts/android-kit
 ```
 
-Full multi-environment setup:
+Check for upstream improvements and apply them safely:
 
-```json
-{
-  "expo": {
-    "plugins": [
-      [
-        "expo-android-kit",
-        {
-          "flavors": {
-            "enabled": true
-          },
-          "sharedDebugKeystore": "credentials/debug.keystore",
-          "releaseSigningWithDebugKeystore": true
-        }
-      ]
-    ]
-  }
-}
+```bash
+npx expo-android-kit diff
+npx expo-android-kit update                  # updates untouched files, preserves customized ones
+npx expo-android-kit update --write-incoming # writes <file>.incoming for 3-way merge on conflicts
 ```
 
-### Plugin options
+## Module Catalog
 
-| Option | Default | Description |
+| Module | Files Copied | What It Does |
 | --- | --- | --- |
-| `gradle.jvmArgs` | `"-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC"` | `org.gradle.jvmargs` |
-| `gradle.kotlinDaemonJvmArgs` | `"-Xmx2g"` | `kotlin.daemon.jvm.options` |
-| `gradle.enableConfigCache` | `"auto"` | `true`, `false`, or `"auto"` |
-| `cmake.objectPathMax` | `1024` | `-DCMAKE_OBJECT_PATH_MAX` value |
-| `flavors.enabled` | `false` | Enable Android `productFlavors` |
-| `flavors.dimension` | `"env"` | Gradle flavor dimension name |
-| `flavors.environments` | `{ dev, uat, prod }` | Per-flavor `applicationIdSuffix`, `appNameSuffix`, `schemeSuffix` |
-| `sharedDebugKeystore` | `null` | Path relative to project root (e.g. `"credentials/debug.keystore"`) |
-| `releaseSigningWithDebugKeystore` | `false` | Sign `release` buildType with `signingConfigs.debug` |
+| `core` | `cli.cjs`, `app.plugin.cjs`, `lib/*.cjs` | Local CLI (`run`, `apk`, `dev-apk`, `wifi`, `clean`, `doctor`), multi-PM, cross-repo portable `ccache`, APK LRU disk cache, ADB & fingerprint helpers |
+| `gradle-perf` | `plugin/gradle-perf.cjs` | Gradle 9.x tuning, Kotlin incremental/cache, unused AGP `buildFeatures` trimming, `providers.exec` config-cache patch |
+| `cmake-cache` | `plugin/cmake-cache.cjs` | `-DCMAKE_OBJECT_PATH_MAX=1024`, `ccache`/`sccache` launcher injection into `:app` + native subprojects, `-fno-pch-timestamp` |
+| `product-flavors` | `plugin/product-flavors.cjs` | Device-installed `eakNativeFingerprint` metadata + opt-in `dev`/`uat`/`prod` flavors & byte-compared `strings.xml` / `google-services.json` |
+| `shared-keystore` | `plugin/shared-keystore.cjs` | Opt-in byte-compared `debug.keystore` sync (never bumps mtime when identical) |
+| `babel-lucide` | `babel.cjs` | Extensible Metro/Babel barrel un-barreler (`lucide-react-native`, `lodash`, `date-fns`, plus custom map) |
+| `task-runner` | `task-runner/*.cjs` | Interactive searchable TUI dashboard (`menu`), `package.json` auto-discovery, `--sync`, PowerShell/Zsh/Bash completions |
 
-## Optional: `babel.config.js` (fast Metro bundling)
+## Local CLI Usage (After `init`)
 
-```js
-module.exports = function (api) {
-  api.cache(true);
-  return {
-    presets: ["babel-preset-expo"],
-    plugins: ["expo-android-kit/babel"],
-  };
-};
-```
-
-## CLI Usage
+`init` wires scripts into your `package.json` using `bun --no-env-file` (for Bun repos) or `node` (for pnpm/yarn/npm repos):
 
 ```bash
-# Run on connected device/emulator (Wi-Fi or USB)
-eak run
-eak run --usb
-APP_ENV=uat eak run --force-build
+# Interactive TUI dashboard
+bun run s                   # or: pnpm run s / npm run s
 
-# Build standalone APKs
-eak apk
-APP_ENV=uat eak apk --force-bundle
-APP_ENV=prod eak apk
-eak dev-apk
+# Build/cache-hit/skip, install, launch & start Metro
+bun run android             # Wi-Fi / emulator
+bun run android:usb         # Physical USB with adb reverse
 
-# Wireless debugging, diagnostics, cleanup, keystore sync
-eak wifi
-eak wifi --run
-eak doctor --install-ccache
-eak clean
-eak clean --all --purge-cache
-eak sync-keystore
+# Release APK & Play Store AAB
+bun run build:apk           # Single-arch arm64-v8a release APK
+node ./tools/android-kit/cli.cjs apk --aab   # Signed/minified Play Store AAB
+bun run build:dev-apk       # Cached Dev Client APK (< 1s on cache hit)
 
-# Interactive TUI task runner
-eak menu
-eak menu --list
-eak menu --sync
-eak menu --completion powershell
+# Diagnostics, Wi-Fi ADB, native cleanup
+bun run android:doctor      # SDK, Dev Drive, CMake/Ninja, ccache, APK cache, ADB
+bun run android:wifi        # mDNS wireless debugging or USB tcpip 5555
+bun run clean:native        # Reclaims ~10 GB/repo while preserving prebuilt natives & ccache
 ```
 
-## Environment Variables
+## Documentation
 
-- `EAK_PM` / `EXPO_ANDROID_KIT_PM`: Force package manager (`bun`, `pnpm`, `yarn`, `npm`)
-- `EAK_CACHE_DIR` / `EXPO_ANDROID_KIT_CACHE_DIR`: Override portable `ccache`, APK cache, and device-state directory (default `~/.cache/expo-android-kit`)
-- `EAK_NO_AUTO_CCACHE`: Set to `1` to disable automatic portable `ccache` bootstrap
-- `ANDROID_CMAKE_CACHE`: `ccache`, `sccache`, or `none`/`off`/`0`/`false`
-- `CCACHE_DIR` / `CCACHE_VERSION`: Override `ccache` cache location or installer version (default `4.14.4`)
-- `CMAKE_VERSION`: Override Android SDK CMake version
-- `NINJA_VERSION`: Override Ninja upgrade target version (default `1.13.2`)
+- [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — How cross-repo `ccache`, AGP feature trimming, APK LRU cache, device-fingerprint skips, R8/AAB, and Babel un-barreling work.
+- [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — How to edit any copied file safely, customize the TUI/Babel/Gradle/flavors, and merge upstream updates with `diff` / `update`.
+- [**Machine Setup & Portability**](docs/MACHINE-SETUP.md) — Windows 11 Dev Drive (ReFS) setup, machine-specific environment variables, Defender exclusions, and expanding to macOS, Linux, and CI.
 
 ## License
 
-MIT
+[MIT](LICENSE)

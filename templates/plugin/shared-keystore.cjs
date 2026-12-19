@@ -1,7 +1,7 @@
 /**
- * plugin/shared-keystore.js
+ * plugin/shared-keystore.cjs
  *
- * Byte-compared copy of the shared debug keystore into android/app/debug.keystore
+ * Byte-compared copy of a shared debug keystore into android/app/debug.keystore
  * so mtime is never bumped when files are already identical.
  */
 

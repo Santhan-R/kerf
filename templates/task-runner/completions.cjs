@@ -1,5 +1,5 @@
 /**
- * lib/task-runner/completions.js
+ * task-runner/completions.cjs
  *
  * Shell completion generators (PowerShell, Zsh, Bash) tailored to the detected package manager.
  */
@@ -15,7 +15,7 @@ function generatePowerShellCompletion(registry) {
     .join("\n");
 
   return `# =========================================================
-# ${registry.appName} Task Runner Autocomplete for PowerShell (${pm} + eak)
+# ${registry.appName} Task Runner Autocomplete for PowerShell (${pm})
 # Add this to your PowerShell Profile: $PROFILE
 # =========================================================
 
@@ -47,18 +47,6 @@ Register-ArgumentCompleter -Native -CommandName '${pm}' -ScriptBlock {
         }
     }
 }
-
-Register-ArgumentCompleter -Native -CommandName 'eak' -ScriptBlock {
-    param($wordToComplete, $commandAst, $cursorPosition)
-    $elements = $commandAst.Elements
-    if ($elements.Count -ge 2 -and ($elements[1].Value -eq 'menu' -or $elements[1].Value -eq 'task' -or $elements[1].Value -eq 's')) {
-        ${varName} | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new(
-                $_.Name, $_.Name, 'ParameterValue', "$($_.Name) - $($_.Desc)"
-            )
-        }
-    }
-}
 `;
 }
 
@@ -69,7 +57,7 @@ function generateZshCompletion(registry) {
     .map((t) => `    "${t.name}:${String(t.description || t.command).replace(/"/g, '\\"')}"`)
     .join("\n");
 
-  return `#compdef ${pm} eak task s menu
+  return `#compdef ${pm} task s menu
 
 ${fnName}() {
     local -a tasks

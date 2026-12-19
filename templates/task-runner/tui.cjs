@@ -1,7 +1,7 @@
 /**
- * lib/task-runner/tui.js
+ * task-runner/tui.cjs
  *
- * Zero-dependency interactive TUI dashboard for categorized project tasks.
+ * Zero-dependency interactive TUI dashboard (owned by your repo).
  */
 
 const readline = require("node:readline");
@@ -14,7 +14,7 @@ const {
   truncateVisual,
   renderBanner,
   renderCard,
-} = require("./styles");
+} = require("./styles.cjs");
 
 function formatEnvTag(env) {
   if (!env) return "        ";
@@ -231,15 +231,11 @@ class TaskRunnerTUI {
         this.exit();
         return;
       }
-
       if (key && key.name === "return") {
         const selected = this.filteredTasks[this.selectedTaskIndex];
-        if (selected) {
-          this.executeTask(selected);
-        }
+        if (selected) this.executeTask(selected);
         return;
       }
-
       if (key && key.name === "up") {
         if (this.selectedTaskIndex > 0) {
           this.selectedTaskIndex -= 1;
@@ -247,7 +243,6 @@ class TaskRunnerTUI {
         }
         return;
       }
-
       if (key && key.name === "down") {
         if (this.selectedTaskIndex < this.filteredTasks.length - 1) {
           this.selectedTaskIndex += 1;
@@ -255,13 +250,11 @@ class TaskRunnerTUI {
         }
         return;
       }
-
       if (key && key.name === "tab") {
         this.jumpCategory(!key.shift);
         this.render();
         return;
       }
-
       if (key && key.name === "backspace") {
         if (this.searchQuery.length > 0) {
           this.searchQuery = this.searchQuery.slice(0, -1);
@@ -270,12 +263,10 @@ class TaskRunnerTUI {
         }
         return;
       }
-
       if (key && key.name === "q" && !this.searchQuery) {
         this.exit();
         return;
       }
-
       if (str && str.length === 1 && (!key || (!key.ctrl && !key.meta))) {
         this.searchQuery += str;
         this.refreshFilter();

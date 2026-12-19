@@ -1,5 +1,5 @@
 /**
- * lib/adb.js
+ * lib/adb.cjs
  *
  * Connected device & ABI detection, wireless debugging mDNS/tcpip helper,
  * real LAN IPv4 detection (filtering virtual/VPN NICs), installed fingerprint
@@ -12,7 +12,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { getToolsCacheRoot } = require("./tools");
+const { getToolsCacheRoot } = require("./tools.cjs");
 
 const VALID_ABIS = new Set(["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]);
 
@@ -70,13 +70,8 @@ function selectDevice(devices = listDevices(), requestedSerial = null) {
     }
     return match;
   }
-  if (ready.length === 0) {
-    return null;
-  }
-  if (ready.length === 1) {
-    return ready[0];
-  }
-  // Prefer physical USB, then Wi-Fi, then emulator when multiple devices exist.
+  if (ready.length === 0) return null;
+  if (ready.length === 1) return ready[0];
   return (
     ready.find((d) => d.transport === "usb") ||
     ready.find((d) => d.transport === "wifi") ||
@@ -116,6 +111,11 @@ function writeDeviceState(state) {
 }
 
 function getPackageInfo(serial, appId) {
+  const pathCheck = runAdb(["-s", serial, "shell", "pm", "path", appId], { timeout: 5000 });
+  if (pathCheck.status !== 0 || !String(pathCheck.stdout || "").includes("package:")) {
+    return { installed: false, lastUpdateTime: null, versionCode: null, metaFingerprint: null };
+  }
+
   const result = runAdb(["-s", serial, "shell", "dumpsys", "package", appId], { timeout: 10000 });
   const stdout = String(result.stdout || "");
   if (
@@ -141,15 +141,9 @@ function getPackageInfo(serial, appId) {
 
 function getInstalledFingerprint(serial, appId) {
   const info = getPackageInfo(serial, appId);
-  if (!info.installed) {
-    return null;
-  }
-  // 1. Direct dumpsys meta-data match (if exposed by Android version/ROM).
-  if (info.metaFingerprint) {
-    return info.metaFingerprint;
-  }
-  // 2. Android 14-17 dumpsys package omits <application><meta-data>.
-  // Cross-check our local ledger verified against the device's exact lastUpdateTime.
+  if (!info.installed) return null;
+  if (info.metaFingerprint) return info.metaFingerprint;
+
   const key = `${serial}:${appId}`;
   const entry = readDeviceState()[key];
   if (entry && entry.lastUpdateTime && info.lastUpdateTime && entry.lastUpdateTime === info.lastUpdateTime) {
@@ -180,7 +174,7 @@ function installApk(serial, apkPath, { appId, fingerprint } = {}) {
   });
 
   if (fastResult.status !== 0) {
-    console.warn(`[ADB] --fastdeploy failed or unsupported; retrying standard install...`);
+    console.warn("[ADB] --fastdeploy failed or unsupported; retrying standard install...");
     const fallbackResult = runAdb(["-s", serial, "install", "-r", "-d", apkPath], {
       timeout: 180000,
       inherit: true,
@@ -265,7 +259,6 @@ function connectWifi() {
     return { connected: true, device: existingWifi, method: "existing" };
   }
 
-  // Try Android 11+ wireless debugging via mDNS discovery.
   const mdns = runAdb(["mdns", "services"], { timeout: 8000 });
   if (mdns.status === 0 && mdns.stdout) {
     const tlsLines = String(mdns.stdout)
@@ -285,7 +278,6 @@ function connectWifi() {
     }
   }
 
-  // Fallback: switch an attached USB device to tcpip 5555.
   const usbDevice = devices.find((d) => d.state === "device" && d.transport === "usb");
   if (usbDevice) {
     const ip = getDeviceWifiIp(usbDevice.serial);

@@ -1,12 +1,9 @@
 /**
- * plugin/cmake-cache.js
+ * plugin/cmake-cache.cjs
  *
  * Injects configuration-cache-safe CMake arguments (`-DCMAKE_OBJECT_PATH_MAX=1024`,
  * ccache/sccache launcher via `project.providers`, and `-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp`
- * when ccache is active) into BOTH:
- * - `android/app/build.gradle` (`defaultConfig.externalNativeBuild.cmake`) so `:app`'s
- *   codegen C++ build always gets ccache even under `--configure-on-demand`
- * - `android/build.gradle` (`subprojects`, skipping `:app`) for all native library modules.
+ * when ccache is active) into BOTH `android/app/build.gradle` and `android/build.gradle`.
  */
 
 const BLOCK_START = "// @expo-android-kit-cmake-cache-start";
@@ -88,7 +85,6 @@ function upsertCmakeBlock(buildGradle, objectPathMax) {
     return buildGradle.replace(legacyMarkerRegex, snippet);
   }
 
-  // Replace legacy unmarked subprojects block if present (e.g. from older local plugin).
   const legacyBlockRegex =
     /\nsubprojects\s*\{\s*project\s*->[\s\S]*?CMAKE_OBJECT_PATH_MAX[\s\S]*?\n\}\s*$/;
   if (legacyBlockRegex.test(buildGradle)) {

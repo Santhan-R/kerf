@@ -1,17 +1,48 @@
 /**
- * babel.js
+ * babel.cjs
  *
- * Reusable Babel plugin exported as `expo-android-kit/babel`.
- * Rewrites barrel imports from `lucide-react-native` into direct per-icon imports
- * so Metro skips crawling ~5,000 icon files on cold bundles.
+ * Zero-dependency Metro/Babel barrel-import un-barreler (owned by your repo).
+ * Rewrites barrel imports into direct per-module imports so Metro skips crawling
+ * thousands of unused files on cold bundles.
  *
- * Gracefully no-ops in repos that do not install `lucide-react-native`.
+ * Built-in support:
+ *   - `lucide-react-native` (auto-detects v1 `./icons/*` vs v0 `dist/esm/icons/*`, preserves non-icon exports)
+ *   - `lodash` -> `lodash/<member>` (only when `lodash` is installed)
+ *   - `date-fns` -> `date-fns/<member>` (only when `date-fns` is installed)
+ *
+ * Customize `SIMPLE_BARRELS` below to add your own barrel-heavy libraries.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
 
+const SIMPLE_BARRELS = {
+  lodash: {
+    resolveTarget: (member) => `lodash/${member}`,
+    skip: new Set(["default", "VERSION"]),
+  },
+  "date-fns": {
+    resolveTarget: (member) => `date-fns/${member}`,
+    skip: new Set(["default"]),
+  },
+};
+
 const iconMapByPkgRoot = new Map();
+const installedPkgCache = new Map();
+
+function isPackageInstalled(pkgName, searchRoot) {
+  const key = `${searchRoot}::${pkgName}`;
+  if (installedPkgCache.has(key)) return installedPkgCache.get(key);
+  let installed = false;
+  try {
+    require.resolve(`${pkgName}/package.json`, { paths: [searchRoot] });
+    installed = true;
+  } catch {
+    installed = fs.existsSync(path.join(searchRoot, "node_modules", pkgName, "package.json"));
+  }
+  installedPkgCache.set(key, installed);
+  return installed;
+}
 
 function findPkgRootFromEntry(entryPath, expectedName) {
   let dir = path.dirname(entryPath);
@@ -107,35 +138,71 @@ function getIconMapForRoot(searchRoot) {
   return buildLucideIconMap(resolved.pkgRoot, resolved.pkg);
 }
 
-function expoAndroidKitBabelPlugin({ types: t }) {
+function expoAndroidKitBabelPlugin({ types: t }, pluginOpts = {}) {
+  const customBarrels = { ...SIMPLE_BARRELS, ...(pluginOpts.barrels || {}) };
+
   return {
     name: "expo-android-kit-babel",
     visitor: {
       ImportDeclaration(nodePath, state) {
-        if (nodePath.node.source.value !== "lucide-react-native") return;
         if (nodePath.node.importKind === "type") return;
-
+        const sourceName = nodePath.node.source.value;
         const searchRoot = state?.file?.opts?.root || state?.cwd || process.cwd();
-        const iconMap = getIconMapForRoot(searchRoot);
-        if (!iconMap || iconMap.size === 0) return;
+
+        if (sourceName === "lucide-react-native") {
+          const iconMap = getIconMapForRoot(searchRoot);
+          if (!iconMap || iconMap.size === 0) return;
+
+          const replacements = [];
+          const remaining = [];
+          for (const spec of nodePath.node.specifiers) {
+            if (t.isImportSpecifier(spec) && spec.importKind !== "type") {
+              const importedName = t.isIdentifier(spec.imported)
+                ? spec.imported.name
+                : spec.imported.value;
+              const target = iconMap.get(importedName);
+              if (target) {
+                replacements.push(
+                  t.importDeclaration(
+                    [t.importDefaultSpecifier(spec.local)],
+                    t.stringLiteral(target),
+                  ),
+                );
+                continue;
+              }
+            }
+            remaining.push(spec);
+          }
+
+          if (replacements.length === 0) return;
+          if (remaining.length > 0) {
+            replacements.push(t.importDeclaration(remaining, nodePath.node.source));
+          }
+          nodePath.replaceWithMultiple(replacements);
+          return;
+        }
+
+        const barrelRule = customBarrels[sourceName];
+        if (!barrelRule || !isPackageInstalled(sourceName, searchRoot)) return;
 
         const replacements = [];
         const remaining = [];
-
         for (const spec of nodePath.node.specifiers) {
           if (t.isImportSpecifier(spec) && spec.importKind !== "type") {
             const importedName = t.isIdentifier(spec.imported)
               ? spec.imported.name
               : spec.imported.value;
-            const target = iconMap.get(importedName);
-            if (target) {
-              replacements.push(
-                t.importDeclaration(
-                  [t.importDefaultSpecifier(spec.local)],
-                  t.stringLiteral(target),
-                ),
-              );
-              continue;
+            if (!barrelRule.skip?.has(importedName)) {
+              const target = barrelRule.resolveTarget(importedName);
+              if (target) {
+                replacements.push(
+                  t.importDeclaration(
+                    [t.importDefaultSpecifier(spec.local)],
+                    t.stringLiteral(target),
+                  ),
+                );
+                continue;
+              }
             }
           }
           remaining.push(spec);

@@ -1,23 +1,30 @@
 /**
- * lib/task-runner/sync.js
+ * task-runner/sync.cjs
  *
  * Synchronizes package.json scripts with a project's task registry.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { colors, symbols } = require("./styles");
+const { colors, symbols } = require("./styles.cjs");
+const { getRuntimeCommand } = require("../lib/pm.cjs");
 
-function syncPackageJsonScripts(registry) {
+function syncPackageJsonScripts(registry, { cliPath = null } = {}) {
   const packageJsonPath = path.join(registry.projectRoot, "package.json");
   try {
     const raw = fs.readFileSync(packageJsonPath, "utf8");
     const pkg = JSON.parse(raw);
 
+    const runtime = getRuntimeCommand(registry.pm.name);
+    const relCli = cliPath
+      ? `./${path.relative(registry.projectRoot, cliPath).replace(/\\/g, "/")}`
+      : "./tools/android-kit/cli.cjs";
+    const menuCmd = `${runtime} ${relCli} menu`;
+
     const newScripts = {
-      s: "eak menu",
-      task: "eak menu",
-      menu: "eak menu",
+      s: menuCmd,
+      task: menuCmd,
+      menu: menuCmd,
     };
 
     let sectionIdx = 1;

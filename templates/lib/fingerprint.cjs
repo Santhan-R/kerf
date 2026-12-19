@@ -1,14 +1,12 @@
 /**
- * lib/fingerprint.js
+ * lib/fingerprint.cjs
  *
  * Flavor-invariant Android @expo/fingerprint computation and prebuild stamp gate.
- * Because Android productFlavors own `.dev`/`.uat`/name/scheme natively,
- * switching dev <-> local <-> uat <-> prod never re-runs `expo prebuild`.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawnPackageExec } = require("./pm");
+const { spawnPackageExec } = require("./pm.cjs");
 
 function getStampPath(projectRoot) {
   return path.join(projectRoot, "android", ".expo-native-fingerprint");
@@ -44,9 +42,6 @@ function resolveExpoFingerprint(projectRoot) {
 
 async function computeAndroidFingerprint(projectRoot) {
   const Fingerprint = resolveExpoFingerprint(projectRoot);
-  // Normalize APP_ENV on both process.env (in-process app.config.js evaluation)
-  // and options.env (child processes) so switching dev/local/uat/prod yields a
-  // truly flavor-invariant Android native fingerprint.
   const prevAppEnv = process.env.APP_ENV;
   const prevApiOrigin = process.env.EXPO_PUBLIC_API_ORIGIN;
   const prevApiBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
@@ -81,16 +76,11 @@ async function computeAndroidFingerprint(projectRoot) {
 }
 
 function runPrebuild(projectRoot, env) {
-  const result = spawnPackageExec(
-    projectRoot,
-    "expo",
-    ["prebuild", "--platform", "android"],
-    {
-      env: env || process.env,
-      stdio: "inherit",
-      sync: true,
-    },
-  );
+  const result = spawnPackageExec(projectRoot, "expo", ["prebuild", "--platform", "android"], {
+    env: env || process.env,
+    stdio: "inherit",
+    sync: true,
+  });
 
   if (result.status !== 0) {
     process.exit(result.status || 1);
@@ -113,11 +103,10 @@ async function ensureAndroidPrebuilt({ projectRoot, env, force = false } = {}) {
 
   console.log(
     force
-      ? `[Prebuild] Forced prebuild requested. Running expo prebuild --platform android...`
-      : `[Prebuild] Native fingerprint changed (or android/ missing). Running expo prebuild --platform android...`,
+      ? "[Prebuild] Forced prebuild requested. Running expo prebuild --platform android..."
+      : "[Prebuild] Native fingerprint changed (or android/ missing). Running expo prebuild --platform android...",
   );
 
-  // Strip APP_ENV-specific overrides while running prebuild so generated android/ stays invariant.
   const prebuildEnv = {
     ...(env || process.env),
     APP_ENV: "dev",

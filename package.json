@@ -1,27 +1,20 @@
 {
   "name": "expo-android-kit",
-  "version": "0.1.0",
-  "description": "Zero-dependency Expo Android build optimization kit: Gradle 9.x tuning, portable ccache, CMake long-path config, optional product flavors, fingerprint-gated prebuild, disk APK cache, fast adb dev workflow, and interactive TUI task runner.",
-  "main": "./app.plugin.js",
+  "version": "0.2.0",
+  "description": "Shadcn-style, zero-dependency Expo & Android build optimization kit. Copies clean, editable .cjs modules into your repo for Gradle 9.x tuning, cross-repo portable ccache, CMake long-path config, optional product flavors, APK LRU cache, fast adb workflow, Babel un-barreling, and an interactive TUI task runner.",
+  "main": "./src/scaffold.js",
   "bin": {
-    "expo-android-kit": "./bin/expo-android-kit.js",
-    "eak": "./bin/expo-android-kit.js"
-  },
-  "exports": {
-    ".": "./app.plugin.js",
-    "./babel": "./babel.js",
-    "./task-runner": "./lib/task-runner/index.js",
-    "./package.json": "./package.json"
+    "expo-android-kit": "./bin/cli.js",
+    "eak": "./bin/cli.js"
   },
   "scripts": {
     "test": "node --test test/*.test.js"
   },
   "files": [
-    "app.plugin.js",
-    "babel.js",
     "bin",
-    "lib",
-    "plugin",
+    "src",
+    "templates",
+    "docs",
     "README.md",
     "LICENSE"
   ],
@@ -34,6 +27,7 @@
     "react-native",
     "build-cache",
     "adb",
+    "shadcn",
     "windows"
   ],
   "engines": {

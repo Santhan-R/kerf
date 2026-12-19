@@ -1,21 +1,20 @@
 /**
- * lib/task-runner/index.js
+ * task-runner/index.cjs
  *
- * Packaged interactive TUI task runner exported as `expo-android-kit/task-runner`
- * and invoked via `eak menu` / `eak task` / `eak s`.
+ * Interactive TUI task runner entrypoint (owned by your repo).
  */
 
 const { spawn, spawnSync } = require("node:child_process");
-const { loadTaskRegistry } = require("./registry");
-const { TaskRunnerTUI, formatEnvTag } = require("./tui");
-const { syncPackageJsonScripts } = require("./sync");
+const { loadTaskRegistry } = require("./registry.cjs");
+const { TaskRunnerTUI, formatEnvTag } = require("./tui.cjs");
+const { syncPackageJsonScripts } = require("./sync.cjs");
 const {
   generatePowerShellCompletion,
   generateZshCompletion,
   generateBashCompletion,
-} = require("./completions");
-const { colors, symbols, padEndVisual } = require("./styles");
-const { getRunScriptPrefix } = require("../pm");
+} = require("./completions.cjs");
+const { colors, symbols, padEndVisual } = require("./styles.cjs");
+const { getRunScriptPrefix } = require("../lib/pm.cjs");
 
 function printHelp(registry) {
   const runPrefix = getRunScriptPrefix(registry.pm.name);
@@ -69,7 +68,10 @@ function killProcessTree(pid) {
   }
 }
 
-function runTaskRunner(rawArgs = [], { projectRoot = process.cwd(), configPath = null } = {}) {
+function runTaskRunner(
+  rawArgs = [],
+  { projectRoot = process.cwd(), configPath = null, cliPath = null } = {},
+) {
   const registry = loadTaskRegistry(projectRoot, { configPath });
 
   if (rawArgs.length === 0) {
@@ -93,11 +95,11 @@ function runTaskRunner(rawArgs = [], { projectRoot = process.cwd(), configPath =
   if (firstArg === "--sync") {
     if (!registry.configPath) {
       console.warn(
-        `${colors.accentMuted}No tasks config file found (eak.tasks.js or scripts/task-runner/tasks.config.js). Nothing to sync.${colors.reset}`,
+        `${colors.accentMuted}No tasks config file found (eak.tasks.cjs / eak.tasks.js / scripts/task-runner/tasks.config.js). Nothing to sync.${colors.reset}`,
       );
       return;
     }
-    const result = syncPackageJsonScripts(registry);
+    const result = syncPackageJsonScripts(registry, { cliPath });
     if (result.success) {
       console.log(
         `\n${colors.accentBright}${symbols.sparkle} Synced ${colors.bold}${result.count}${colors.reset}${colors.accentBright} scripts to package.json successfully!${colors.reset}\n`,

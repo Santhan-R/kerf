@@ -1,5 +1,5 @@
 /**
- * lib/env.js
+ * lib/env.cjs
  *
  * Authoritative `.env` + `.env.<APP_ENV>` loader.
  * Always sets `EXPO_NO_DOTENV=1` on the returned environment so Expo CLI
@@ -75,7 +75,7 @@ function loadAppEnv(projectRoot, appEnv = process.env.APP_ENV || "dev", { requir
   if (requireEnvFile && !fs.existsSync(envFilePath)) {
     const examplePath = path.join(projectRoot, ".env.example");
     const hint = fs.existsSync(examplePath)
-      ? ` (copy .env.example -> .env.${normalizedEnv} and set EXPO_PUBLIC_API_ORIGIN)`
+      ? ` (copy .env.example -> .env.${normalizedEnv})`
       : "";
     throw new Error(`Missing environment file: ${envFilePath}${hint}`);
   }

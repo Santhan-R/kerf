@@ -1,5 +1,5 @@
 /**
- * lib/pm.js
+ * lib/pm.cjs
  *
  * Package manager detection & execution helpers supporting bun, pnpm, yarn, and npm.
  */
@@ -57,7 +57,6 @@ function detectPackageManager(projectRoot = process.cwd()) {
     return { name: fromField, source: "package.json" };
   }
 
-  // Walk up to 3 levels to support monorepo workspaces.
   let dir = path.resolve(projectRoot);
   for (let depth = 0; depth < 3; depth += 1) {
     for (const entry of LOCKFILE_PRIORITY) {
@@ -92,6 +91,10 @@ function getRunScriptPrefix(pmName) {
     default:
       return "npm run";
   }
+}
+
+function getRuntimeCommand(pmName) {
+  return pmName === "bun" ? "bun --no-env-file" : "node";
 }
 
 function getExecSpec(pmName, bin, binArgs = []) {
@@ -150,6 +153,7 @@ module.exports = {
   SUPPORTED_PMS,
   detectPackageManager,
   getRunScriptPrefix,
+  getRuntimeCommand,
   getExecSpec,
   spawnPackageExec,
 };

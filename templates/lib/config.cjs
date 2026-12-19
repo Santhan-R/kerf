@@ -1,5 +1,5 @@
 /**
- * lib/config.js
+ * lib/config.cjs
  *
  * Reads app.json plugin options and resolves Android flavor, applicationId,
  * URL scheme, namespace, and build variant for a given APP_ENV.
@@ -31,6 +31,7 @@ const DEFAULT_OPTIONS = {
     jvmArgs: "-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC",
     kotlinDaemonJvmArgs: "-Xmx2g",
     enableConfigCache: "auto",
+    disableUnusedBuildFeatures: true,
   },
   cmake: {
     objectPathMax: 1024,
@@ -102,10 +103,12 @@ function readAppJson(projectRoot) {
 
 function isKitPluginName(name) {
   if (typeof name !== "string") return false;
+  const normalized = name.replace(/\\/g, "/");
   return (
-    name === "expo-android-kit" ||
-    name.endsWith("/expo-android-kit") ||
-    name.endsWith("\\expo-android-kit")
+    normalized === "expo-android-kit" ||
+    normalized.endsWith("/expo-android-kit") ||
+    normalized.endsWith("/app.plugin.cjs") ||
+    normalized.endsWith("/app.plugin.js")
   );
 }
 
