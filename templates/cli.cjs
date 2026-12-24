@@ -3,16 +3,29 @@
  * cli.cjs
  *
  * Local Android build & dev workflow CLI (owned by your repo):
- *   run | apk [--aab] | dev-apk | wifi | clean | doctor | sync-keystore | menu
+ *   run | apk [--aab] | dev-apk | open | check | audit | bench | wifi | clean | doctor | sync-keystore | menu
  */
 
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
-const { resolveProjectConfig } = require("./lib/config.cjs");
-const { loadAppEnv, getApiOrigin, requireApiOrigin, extractLocalApiPort } = require("./lib/env.cjs");
+const { resolveProjectConfig, readKitManifest } = require("./lib/config.cjs");
+const {
+  formatOsc8Link,
+  shouldAutoReveal,
+  revealInFileExplorer,
+  saveLastArtifact,
+  readLastArtifact,
+} = require("./lib/reveal.cjs");
+const {
+  loadAppEnv,
+  getApiOrigin,
+  requireApiOrigin,
+  extractLocalApiPort,
+} = require("./lib/env.cjs");
 const { detectPackageManager, spawnPackageExec } = require("./lib/pm.cjs");
 const {
   getToolsCacheRoot,
@@ -37,7 +50,12 @@ const {
   readStamp,
   writeStamp,
 } = require("./lib/fingerprint.cjs");
-const { saveApkToCache, findCachedApk, getApkCacheStats, purgeApkCache } = require("./lib/cache.cjs");
+const {
+  saveApkToCache,
+  findCachedApk,
+  getApkCacheStats,
+  purgeApkCache,
+} = require("./lib/cache.cjs");
 const {
   listDevices,
   selectDevice,
@@ -47,6 +65,7 @@ const {
   detectLanIp,
   connectWifi,
   setupReversePorts,
+  buildDevClientUrl,
   launchApp,
 } = require("./lib/adb.cjs");
 
@@ -70,6 +89,22 @@ function parseArgs(rawArgs) {
       values.port = Number.parseInt(arg.slice(7), 10);
     } else if (arg.startsWith("--device=")) {
       values.device = arg.slice(9);
+    } else if (arg === "--apk") {
+      values.apk = rawArgs[++i];
+    } else if (arg.startsWith("--apk=")) {
+      values.apk = arg.slice(6);
+    } else if (arg === "--budget") {
+      values.budget = rawArgs[++i];
+    } else if (arg.startsWith("--budget=")) {
+      values.budget = arg.slice(9);
+    } else if (arg === "--write-baseline") {
+      values.writeBaseline = rawArgs[++i];
+    } else if (arg.startsWith("--write-baseline=")) {
+      values.writeBaseline = arg.slice(17);
+    } else if (arg === "--runs") {
+      values.runs = Number.parseInt(rawArgs[++i], 10);
+    } else if (arg.startsWith("--runs=")) {
+      values.runs = Number.parseInt(arg.slice(7), 10);
     } else if (arg.startsWith("--")) {
       flags.add(arg);
     } else {
@@ -90,6 +125,26 @@ function formatBytes(bytes) {
     return `${(mb / 1024).toFixed(2)} GB`;
   }
   return `${mb.toFixed(2)} MB`;
+}
+
+function announceAndRevealArtifact(projectRoot, label, outPath, parsed) {
+  const absPath = path.resolve(outPath);
+  const size = fs.existsSync(absPath) ? ` (${formatBytes(fs.statSync(absPath).size)})` : "";
+  saveLastArtifact(projectRoot, absPath);
+
+  console.log(`\n${label}: ${absPath}${size}`);
+  console.log(`  Folder: ${formatOsc8Link("Open output folder", path.dirname(absPath))}`);
+  console.log(`  File:   ${formatOsc8Link(path.basename(absPath), absPath)}`);
+
+  const manifest = readKitManifest(__dirname);
+  const preferences = manifest?.preferences || {};
+  if (shouldAutoReveal({ flags: parsed.flags, preferences })) {
+    const res = revealInFileExplorer(absPath);
+    if (res.opened) {
+      console.log("  [Explorer] Opened output folder and selected build artifact.");
+    }
+  }
+  console.log("");
 }
 
 function getFolderSize(dirPath) {
@@ -155,11 +210,15 @@ function runGradle(androidDir, args, env) {
 
   const result =
     process.platform === "win32"
-      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", getGradlew(androidDir), ...effectiveArgs], {
-          cwd: androidDir,
-          env,
-          stdio: "inherit",
-        })
+      ? spawnSync(
+          process.env.ComSpec || "cmd.exe",
+          ["/d", "/s", "/c", getGradlew(androidDir), ...effectiveArgs],
+          {
+            cwd: androidDir,
+            env,
+            stdio: "inherit",
+          },
+        )
       : spawnSync("./gradlew", effectiveArgs, {
           cwd: androidDir,
           env,
@@ -178,9 +237,47 @@ function resolveBuildEnv(baseEnv, cmakeVersion, launcher) {
   };
 }
 
-function startBundler(projectRoot, env, port) {
+function checkMetroStatus(port, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://localhost:${port}/status`, { timeout: timeoutMs }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        body += chunk;
+      });
+      res.on("end", () => {
+        resolve(res.statusCode === 200 && body.includes("packager-status:running"));
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+async function waitForMetroReady(
+  port,
+  { timeoutMs = 60000, intervalMs = 250, isCancelled = () => false } = {},
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isCancelled()) return false;
+    if (await checkMetroStatus(port)) return true;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return false;
+}
+
+function hasDevClient(projectRoot) {
+  return fs.existsSync(path.join(projectRoot, "node_modules", "expo-dev-client"));
+}
+
+function startBundler(projectRoot, env, port, { onReady } = {}) {
   const pm = detectPackageManager(projectRoot);
   console.log(`[Metro] Starting Expo Dev Client bundler on port ${port} (${pm.name})...`);
+  let exited = false;
   const child = spawnPackageExec(
     projectRoot,
     "expo",
@@ -188,9 +285,26 @@ function startBundler(projectRoot, env, port) {
     { env, stdio: "inherit", sync: false },
   );
 
-  child.on("exit", (code) => process.exit(code ?? 0));
-  process.on("SIGINT", () => child.kill("SIGINT"));
-  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  if (typeof onReady === "function") {
+    waitForMetroReady(port, { isCancelled: () => exited }).then((ready) => {
+      if (!exited) {
+        onReady(ready);
+      }
+    });
+  }
+
+  child.on("exit", (code) => {
+    exited = true;
+    process.exit(code ?? 0);
+  });
+  process.on("SIGINT", () => {
+    exited = true;
+    child.kill("SIGINT");
+  });
+  process.on("SIGTERM", () => {
+    exited = true;
+    child.kill("SIGTERM");
+  });
 }
 
 async function cmdRun(parsed) {
@@ -206,7 +320,8 @@ async function cmdRun(parsed) {
   const noBundler = parsed.flags.has("--no-bundler");
   const usbMode =
     parsed.flags.has("--usb") || process.env.REACT_NATIVE_PACKAGER_HOSTNAME === "localhost";
-  const port = parsed.values.port || Number.parseInt(process.env.RCT_METRO_PORT || "8081", 10) || 8081;
+  const port =
+    parsed.values.port || Number.parseInt(process.env.RCT_METRO_PORT || "8081", 10) || 8081;
 
   await ensureAndroidTools();
   const prebuildRes = await ensureAndroidPrebuilt({ projectRoot, env, force: forcePrebuild });
@@ -233,7 +348,8 @@ async function cmdRun(parsed) {
     `[Android] env=${cfg.appEnv} flavor=${cfg.flavor || "default"} appId=${cfg.appId} device=${device.serial} abi=${abi} fp=${shortFp}${launcher ? ` cache=${launcher.name}` : ""}`,
   );
 
-  const installedFp = !forceBuild && !forceInstall ? getInstalledFingerprint(device.serial, cfg.appId) : null;
+  const installedFp =
+    !forceBuild && !forceInstall ? getInstalledFingerprint(device.serial, cfg.appId) : null;
   if (installedFp && (installedFp === shortFp || installedFp === fingerprint)) {
     console.log(
       `[Android] Native fingerprint ${shortFp} already installed on ${device.serial}. Skipping build & install!`,
@@ -270,7 +386,16 @@ async function cmdRun(parsed) {
       runGradle(androidDir, gradleArgs, buildEnv);
 
       const apkPath = cfg.flavorsEnabled
-        ? path.join(androidDir, "app", "build", "outputs", "apk", cfg.flavor, "debug", `app-${cfg.flavor}-debug.apk`)
+        ? path.join(
+            androidDir,
+            "app",
+            "build",
+            "outputs",
+            "apk",
+            cfg.flavor,
+            "debug",
+            `app-${cfg.flavor}-debug.apk`,
+          )
         : path.join(androidDir, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
 
       if (!fs.existsSync(apkPath)) {
@@ -306,11 +431,47 @@ async function cmdRun(parsed) {
     }
   }
 
-  launchApp(device.serial, cfg.appId, cfg.namespace);
+  const metroHost = usbMode ? "localhost" : env.REACT_NATIVE_PACKAGER_HOSTNAME || null;
+  const metroUrl = metroHost ? `http://${metroHost}:${port}` : null;
+  const devClientUrl = hasDevClient(projectRoot) ? buildDevClientUrl(cfg.scheme, metroUrl) : null;
 
-  if (!noBundler) {
-    startBundler(projectRoot, env, port);
+  if (noBundler) {
+    const metroRunning = metroUrl ? await checkMetroStatus(port) : false;
+    launchApp(device.serial, cfg.appId, cfg.namespace, {
+      url: metroRunning ? devClientUrl : null,
+    });
+    return;
   }
+
+  if (devClientUrl) {
+    // Wait for Metro to answer /status before opening the dev-client deep link
+    // so the app connects immediately instead of showing the launcher screen.
+    console.log(`[Metro] Will auto-open app at ${metroUrl} once Metro is ready...`);
+    const alreadyRunning = await checkMetroStatus(port, 400);
+    if (alreadyRunning) {
+      console.log(
+        `[Metro] Existing bundler detected on port ${port}; opening app directly without starting a duplicate server.`,
+      );
+      launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
+    } else {
+      startBundler(projectRoot, env, port, {
+        onReady: (ready) => {
+          if (ready) {
+            launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
+          } else {
+            console.warn(
+              `[Metro] Timed out waiting for http://localhost:${port}/status; launching app without deep link.`,
+            );
+            launchApp(device.serial, cfg.appId, cfg.namespace);
+          }
+        },
+      });
+    }
+    return;
+  }
+
+  launchApp(device.serial, cfg.appId, cfg.namespace);
+  startBundler(projectRoot, env, port);
 }
 
 async function cmdApk(parsed) {
@@ -344,7 +505,12 @@ async function cmdApk(parsed) {
 
   const androidDir = path.join(projectRoot, "android");
   const flavorSuffix = cfg.flavorsEnabled ? cfg.capFlavor : "";
-  const stampFile = path.join(androidDir, "app", "build", `.last-bundle-app-env-${cfg.flavor || "default"}`);
+  const stampFile = path.join(
+    androidDir,
+    "app",
+    "build",
+    `.last-bundle-app-env-${cfg.flavor || "default"}`,
+  );
   const lastBundleEnv = fs.existsSync(stampFile) ? fs.readFileSync(stampFile, "utf8").trim() : null;
   const mustRerunBundle = forceBundle || lastBundleEnv !== cfg.appEnv;
 
@@ -385,10 +551,7 @@ async function cmdApk(parsed) {
       "-Pandroid.enableMinifyInReleaseBuilds=false",
       "-Pandroid.enableShrinkResourcesInReleaseBuilds=false",
       "-Pandroid.enablePngCrunchInReleaseBuilds=false",
-      "-x",
-      `lintVitalAnalyze${flavorSuffix}Release`,
-      "-x",
-      `lintVitalReport${flavorSuffix}Release`,
+      // The release packaging task consumes lintVital's reports even without R8.
       "-x",
       "lint",
     );
@@ -408,10 +571,13 @@ async function cmdApk(parsed) {
       aabDir,
       cfg.flavorsEnabled ? `app-${cfg.flavor}-release.aab` : "app-release.aab",
     );
-    const outPath = path.join(aabDir, `${compactName}_${cfg.version}_${cfg.appEnv}_release.aab`.toLowerCase());
+    const outPath = path.join(
+      aabDir,
+      `${compactName}_${cfg.version}_${cfg.appEnv}_release.aab`.toLowerCase(),
+    );
     if (fs.existsSync(originalAab)) {
       fs.copyFileSync(originalAab, outPath);
-      console.log(`\nBuild successful: ${outPath}\n`);
+      announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
     } else {
       console.warn(`\nWarning: expected AAB not found at ${originalAab}\n`);
     }
@@ -430,7 +596,7 @@ async function cmdApk(parsed) {
 
   if (fs.existsSync(originalApk)) {
     fs.copyFileSync(originalApk, outPath);
-    console.log(`\nBuild successful: ${outPath}\n`);
+    announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
   } else {
     console.warn(`\nWarning: expected APK not found at ${originalApk}\n`);
   }
@@ -473,7 +639,7 @@ async function cmdDevApk(parsed) {
   if (cachedApk) {
     fs.mkdirSync(apkDir, { recursive: true });
     fs.copyFileSync(cachedApk, outPath);
-    console.log(`\nDev Client APK cache hit! Copied in < 1s -> ${outPath}\n`);
+    announceAndRevealArtifact(projectRoot, "Dev Client APK cache hit (< 1s)", outPath, parsed);
     return;
   }
 
@@ -511,9 +677,114 @@ async function cmdDevApk(parsed) {
   if (fs.existsSync(originalApk)) {
     saveApkToCache(originalApk, cacheMeta);
     fs.copyFileSync(originalApk, outPath);
-    console.log(`\nDev Client APK ready: ${outPath}\n`);
+    announceAndRevealArtifact(projectRoot, "Dev Client APK ready", outPath, parsed);
   } else {
     console.warn(`\nWarning: expected APK not found at ${originalApk}\n`);
+  }
+}
+
+async function cmdOpen() {
+  const projectRoot = process.cwd();
+  let target = readLastArtifact(projectRoot);
+  if (!target) {
+    const cfg = resolveProjectConfig(projectRoot, process.env.APP_ENV || "dev");
+    const androidDir = path.join(projectRoot, "android");
+    const fallbackDir = cfg.flavorsEnabled
+      ? path.join(androidDir, "app", "build", "outputs", "apk", cfg.flavor, "release")
+      : path.join(androidDir, "app", "build", "outputs", "apk", "release");
+    if (fs.existsSync(fallbackDir)) {
+      const latest = fs
+        .readdirSync(fallbackDir)
+        .filter((f) => f.endsWith(".apk") || f.endsWith(".aab"))
+        .map((f) => {
+          const full = path.join(fallbackDir, f);
+          return { full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime)[0];
+      target = latest ? latest.full : fallbackDir;
+    }
+  }
+  if (!target) {
+    throw new Error("No built APK/AAB found yet. Run `build:apk` first.");
+  }
+  const res = revealInFileExplorer(target);
+  if (!res.opened) {
+    throw new Error(`Could not open file explorer for ${target}: ${res.reason}`);
+  }
+  console.log(`[Explorer] Revealed: ${target}`);
+}
+
+async function cmdCheck(parsed) {
+  const hygiene = tryRequire("./lib/hygiene.cjs");
+  if (!hygiene) {
+    console.error(
+      "[expo-android-kit] hygiene module is not installed. Run `npx expo-android-kit add hygiene`.",
+    );
+    process.exit(1);
+  }
+  const strict = parsed.flags.has("--strict");
+  const report = hygiene.runHygieneCheck(process.cwd(), { strict });
+  if (parsed.flags.has("--json")) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    hygiene.printHygieneReport(report);
+  }
+  if (!report.passed) {
+    process.exit(1);
+  }
+}
+
+async function cmdAudit(parsed) {
+  const audit = tryRequire("./lib/audit.cjs");
+  if (!audit) {
+    console.error(
+      "[expo-android-kit] audit module is not installed. Run `npx expo-android-kit add audit`.",
+    );
+    process.exit(1);
+  }
+  const projectRoot = process.cwd();
+  const report = audit.runAudit(projectRoot, {
+    appEnv: process.env.APP_ENV || "dev",
+    apkPath: parsed.values.apk || null,
+    budgetPath: parsed.values.budget || null,
+  });
+
+  if (parsed.values.writeBaseline) {
+    const outPath = path.resolve(projectRoot, parsed.values.writeBaseline);
+    const snapshot = audit.buildBaselineSnapshot(report);
+    fs.writeFileSync(outPath, JSON.stringify(snapshot, null, 2) + "\n", "utf8");
+    console.log(`[Audit] Wrote size baseline -> ${outPath}`);
+  }
+
+  if (parsed.flags.has("--json")) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    audit.printAuditReport(report);
+  }
+
+  if (report.budget && !report.budget.passed) {
+    process.exit(1);
+  }
+}
+
+async function cmdBench(parsed) {
+  const bench = tryRequire("./lib/bench.cjs");
+  if (!bench) {
+    console.error(
+      "[expo-android-kit] bench module is not installed. Run `npx expo-android-kit add bench`.",
+    );
+    process.exit(1);
+  }
+  const report = await bench.runBench(process.cwd(), {
+    appEnv: process.env.APP_ENV || "dev",
+    runs: parsed.values.runs || 5,
+    deviceSerial: parsed.values.device || null,
+    skipGfx: parsed.flags.has("--skip-gfx"),
+  });
+  if (parsed.flags.has("--json")) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    bench.printBenchReport(report);
   }
 }
 
@@ -552,7 +823,9 @@ async function cmdClean(parsed) {
       for (const entry of entries) {
         if (entry.name === "expo-prebuilt-natives") continue;
         const childPath = path.join(resolved, entry.name);
-        reclaimedBytes += entry.isDirectory() ? getFolderSize(childPath) : fs.statSync(childPath).size;
+        reclaimedBytes += entry.isDirectory()
+          ? getFolderSize(childPath)
+          : fs.statSync(childPath).size;
         fs.rmSync(childPath, { recursive: true, force: true });
         removedDirs += 1;
       }
@@ -597,7 +870,9 @@ async function cmdClean(parsed) {
   if (purgeCache) {
     const purged = purgeApkCache();
     reclaimedBytes += purged.totalBytes;
-    console.log(`[Clean] Purged APK disk cache (${purged.count} files, ${formatBytes(purged.totalBytes)}).`);
+    console.log(
+      `[Clean] Purged APK disk cache (${purged.count} files, ${formatBytes(purged.totalBytes)}).`,
+    );
   }
 
   const launcher = await resolveCompilerCacheLauncher({ projectRoot });
@@ -637,7 +912,9 @@ function formatFsTag(targetPath) {
 async function cmdDoctor(parsed) {
   const projectRoot = process.cwd();
   if (parsed.flags.has("--install-ccache") || parsed.flags.has("--upgrade-ccache")) {
-    const installRes = await installPortableCcache({ latest: parsed.flags.has("--upgrade-ccache") });
+    const installRes = await installPortableCcache({
+      latest: parsed.flags.has("--upgrade-ccache"),
+    });
     if (!installRes.installed && installRes.message) {
       console.log(`[Android Tools] ${installRes.message}`);
     }
@@ -656,11 +933,15 @@ async function cmdDoctor(parsed) {
   const toolsRoot = getToolsCacheRoot();
 
   console.log("\n=== expo-android-kit doctor ===");
-  console.log(`  Platform:          ${process.platform} (${process.arch}) | runtime: ${typeof Bun !== "undefined" ? `bun ${Bun.version}` : `node ${process.version}`}`);
+  console.log(
+    `  Platform:          ${process.platform} (${process.arch}) | runtime: ${typeof Bun !== "undefined" ? `bun ${Bun.version}` : `node ${process.version}`}`,
+  );
   console.log(`  Package manager:   ${pm.name} (from ${pm.source})`);
   console.log(`  Project root:      ${projectRoot}${formatFsTag(projectRoot)}`);
   console.log(`  Tools cache root:  ${toolsRoot}${formatFsTag(toolsRoot)}`);
-  console.log(`  Android SDK:       ${sdkPath ? `${sdkPath}${formatFsTag(sdkPath)}` : "not found"}`);
+  console.log(
+    `  Android SDK:       ${sdkPath ? `${sdkPath}${formatFsTag(sdkPath)}` : "not found"}`,
+  );
   console.log(`  GRADLE_USER_HOME:  ${gradleHome}${formatFsTag(gradleHome)}`);
   console.log(`  Active CMake:      ${selectedCmake}`);
   if (cmakeVersions.length === 0) {
@@ -668,7 +949,13 @@ async function cmdDoctor(parsed) {
   } else {
     console.log("  Installed CMake:");
     for (const ver of cmakeVersions) {
-      const exe = path.join(sdkPath, "cmake", ver, "bin", process.platform === "win32" ? "ninja.exe" : "ninja");
+      const exe = path.join(
+        sdkPath,
+        "cmake",
+        ver,
+        "bin",
+        process.platform === "win32" ? "ninja.exe" : "ninja",
+      );
       const ninjaVer = fs.existsSync(exe) ? getNinjaVersion(exe) : "missing";
       const marker = ver === selectedCmake ? " <- selected" : "";
       console.log(`    - ${ver} (ninja ${ninjaVer || "unknown"})${marker}`);
@@ -680,7 +967,9 @@ async function cmdDoctor(parsed) {
   if (launcher?.name === "ccache") {
     const ccacheDir = launcher.env.CCACHE_DIR || getDefaultCcacheDir();
     console.log(`  CCACHE_DIR:        ${ccacheDir}${formatFsTag(ccacheDir)}`);
-    console.log(`  CCACHE_NOHASHDIR:  ${launcher.env.CCACHE_NOHASHDIR || "false"} (cross-repo sharing)`);
+    console.log(
+      `  CCACHE_NOHASHDIR:  ${launcher.env.CCACHE_NOHASHDIR || "false"} (cross-repo sharing)`,
+    );
     const stats = getCcacheStats(launcher);
     if (stats) {
       console.log("  ccache stats:");
@@ -700,10 +989,14 @@ async function cmdDoctor(parsed) {
   if (process.platform === "win32") {
     const snippet = getDefenderExclusionSnippet(projectRoot);
     if (snippet) {
-      console.log("\n  Windows Defender exclusion for non-Dev-Drive paths (run in Admin PowerShell):");
+      console.log(
+        "\n  Windows Defender exclusion for non-Dev-Drive paths (run in Admin PowerShell):",
+      );
       console.log(`    ${snippet}`);
     } else {
-      console.log("\n  Windows Defender:  All build/cache paths are on a ReFS Dev Drive (async AV mode active).");
+      console.log(
+        "\n  Windows Defender:  All build/cache paths are on a ReFS Dev Drive (async AV mode active).",
+      );
     }
   }
   console.log("");
@@ -715,8 +1008,12 @@ Usage: node ${path.relative(process.cwd(), __filename)} <command> [options]
 
 Commands:
   run             Build/cache-hit/skip, install, launch & start Metro (--usb, --all-arch, --force-build, --force-install, --prebuild, --no-bundler, --port <n>, -d <serial>)
-  apk             Build release APK or Play Store AAB (--aab, --force-bundle, --prebuild, --minify, --all-arch, --require-env)
-  dev-apk         Build or retrieve cached Dev Client APK (--force-build, --prebuild, --all-arch)
+  apk             Build release APK or Play Store AAB (--aab, --force-bundle, --prebuild, --minify, --all-arch, --require-env, --open, --no-open)
+  dev-apk         Build or retrieve cached Dev Client APK (--force-build, --prebuild, --all-arch, --open, --no-open)
+  open            Reveal the most recently built APK/AAB in your OS file explorer
+  check           Run Layer 2 static hygiene invariants (--strict for precommit/CI, --json)
+  audit           Inspect APK/AAB, Metro sourcemap, R8 mapping & aapt2 locales (--apk <path>, --budget <file>, --write-baseline <file>, --json)
+  bench           Run physical-device cold-start TTID, gfxinfo & meminfo benchmarks (--runs <n>, -d <serial>, --skip-gfx, --json)
   wifi            Connect Android device over Wi-Fi mDNS or USB tcpip 5555 (--run)
   clean           Purge .cxx and android/build intermediates preserving expo-prebuilt-natives (--all, --purge-cache)
   sync-keystore   Byte-compared sync of shared debug.keystore & google-services.json
@@ -752,6 +1049,18 @@ async function main() {
       break;
     case "dev-apk":
       await cmdDevApk(parsed);
+      break;
+    case "open":
+      await cmdOpen();
+      break;
+    case "check":
+      await cmdCheck(parsed);
+      break;
+    case "audit":
+      await cmdAudit(parsed);
+      break;
+    case "bench":
+      await cmdBench(parsed);
       break;
     case "wifi":
       await cmdWifi(parsed);

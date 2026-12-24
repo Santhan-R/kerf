@@ -6,9 +6,11 @@
  *   expo-android-kit init | add | list | diff | update
  */
 
+const readline = require("node:readline/promises");
 const { MODULES, PRESETS } = require("../src/registry");
 const {
   DEFAULT_TARGET_DIR,
+  detectProjectEnvironment,
   initProject,
   addModules,
   diffProject,
@@ -31,6 +33,16 @@ function parseArgs(rawArgs) {
       values.preset = rawArgs[++i];
     } else if (arg.startsWith("--preset=")) {
       values.preset = arg.slice(9);
+    } else if (arg === "--pm") {
+      values.pm = rawArgs[++i];
+    } else if (arg.startsWith("--pm=")) {
+      values.pm = arg.slice(5);
+    } else if (arg === "--validator") {
+      values.validator = rawArgs[++i];
+    } else if (arg.startsWith("--validator=")) {
+      values.validator = arg.slice(12);
+    } else if (arg === "-y" || arg === "--yes") {
+      flags.add("--yes");
     } else if (arg.startsWith("--")) {
       flags.add(arg);
     } else {
@@ -53,13 +65,18 @@ Usage:
   expo-android-kit update [module...]       Safely update untouched files while preserving customizations
 
 Options:
-  --dir <path>          Target directory in your repo (default: ${DEFAULT_TARGET_DIR})
-  --preset <name>       Preset for init: ${Object.keys(PRESETS).join(" | ")} (default: default)
-  --no-wire             Do not modify app.json or package.json during init
-  --overwrite-scripts   Overwrite existing package.json scripts during init
-  --force               Overwrite locally customized files during init/add/update
-  --write-incoming      On update conflicts, write <file>.incoming for manual merge
-  --dry-run             Preview update actions without writing files
+  --dir <path>              Target directory in your repo (default: ${DEFAULT_TARGET_DIR})
+  --preset <name>           Preset for init: ${Object.keys(PRESETS).join(" | ")} (default: default)
+  -y, --yes                 Skip interactive prompts and accept auto-detected defaults
+  --pm <bun|pnpm|yarn|npm>  Override detected package manager during init
+  --validator <policy>      Validator hygiene policy: any | zod/mini | valibot
+  --no-open-output          Do not auto-open OS file explorer after build:apk
+  --no-enforce-expo-image   Allow react-native <Image> imports even when expo-image is installed
+  --no-wire                 Do not modify app.json or package.json during init
+  --overwrite-scripts       Overwrite existing package.json scripts during init
+  --force                   Overwrite locally customized files during init/add/update
+  --write-incoming          On update conflicts, write <file>.incoming for manual merge
+  --dry-run                 Preview update actions without writing files
 `);
 }
 
@@ -76,34 +93,125 @@ function cmdList() {
   console.log("");
 }
 
-function cmdInit(parsed) {
-  const res = initProject(process.cwd(), {
+async function promptPreferences(projectRoot, parsed) {
+  const detected = detectProjectEnvironment(projectRoot);
+  const preferences = {
+    packageManager: parsed.values.pm || undefined,
+    openOutput: parsed.flags.has("--no-open-output") ? false : undefined,
+    hygiene: {
+      validator: parsed.values.validator || undefined,
+      enforceExpoImage: parsed.flags.has("--no-enforce-expo-image") ? false : undefined,
+    },
+  };
+
+  const interactive =
+    Boolean(process.stdin.isTTY && process.stdout.isTTY) &&
+    !parsed.flags.has("--yes") &&
+    !process.env.CI;
+
+  if (!interactive) {
+    return preferences;
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log("\n[expo-android-kit] Project environment detected:");
+    console.log(`  Package manager: ${detected.packageManager} (from ${detected.packageManagerSource})`);
+    console.log(`  Validator:       ${detected.detectedValidator}`);
+    console.log(`  expo-image:      ${detected.hasExpoImage ? "installed" : "not installed"}`);
+    console.log("");
+
+    if (!preferences.packageManager) {
+      const ans = (
+        await rl.question(`Package manager [bun/pnpm/yarn/npm] (${detected.packageManager}): `)
+      )
+        .trim()
+        .toLowerCase();
+      if (ans) preferences.packageManager = ans;
+    }
+
+    if (!preferences.hygiene.validator) {
+      const defVal = detected.recommendedValidatorPolicy;
+      const ans = (
+        await rl.question(`Validator hygiene policy [any/zod/mini/valibot] (${defVal}): `)
+      )
+        .trim()
+        .toLowerCase();
+      if (ans) preferences.hygiene.validator = ans;
+    }
+
+    if (preferences.hygiene.enforceExpoImage === undefined && detected.hasExpoImage) {
+      const ans = (await rl.question("Hard-fail `react-native` <Image> in favor of `expo-image`? [Y/n]: "))
+        .trim()
+        .toLowerCase();
+      if (ans === "n" || ans === "no") {
+        preferences.hygiene.enforceExpoImage = false;
+      } else {
+        preferences.hygiene.enforceExpoImage = true;
+      }
+    }
+
+    if (preferences.openOutput === undefined) {
+      const ans = (
+        await rl.question("Auto-reveal built APKs/AABs in your OS file explorer? [Y/n]: ")
+      )
+        .trim()
+        .toLowerCase();
+      if (ans === "n" || ans === "no") {
+        preferences.openOutput = false;
+      } else {
+        preferences.openOutput = true;
+      }
+    }
+  } finally {
+    rl.close();
+  }
+
+  return preferences;
+}
+
+async function cmdInit(parsed) {
+  const projectRoot = process.cwd();
+  const preferences = await promptPreferences(projectRoot, parsed);
+
+  const res = initProject(projectRoot, {
     dir: parsed.values.dir || DEFAULT_TARGET_DIR,
     preset: parsed.values.preset || "default",
     wire: !parsed.flags.has("--no-wire"),
     force: parsed.flags.has("--force"),
     overwriteScripts: parsed.flags.has("--overwrite-scripts"),
+    preferences,
   });
 
   const written = res.results.filter((r) => r.status === "written").length;
   const skipped = res.results.filter((r) => r.status === "skipped-existing").length;
   console.log(`\n[expo-android-kit] Initialized in ${res.targetDir}/`);
-  console.log(`  Modules:   ${res.modules.join(", ")}`);
-  console.log(`  Files:     ${written} written, ${skipped} skipped (already modified)`);
+  console.log(`  Modules:     ${res.modules.join(", ")}`);
+  console.log(`  Files:       ${written} written, ${skipped} skipped (already modified)`);
+  console.log(
+    `  Preferences: pm=${res.preferences.packageManager}, validator=${res.preferences.hygiene.validator}, enforceExpoImage=${res.preferences.hygiene.enforceExpoImage}, openOutput=${res.preferences.openOutput}`,
+  );
   if (res.wiring.appJson?.wired) {
-    console.log(`  app.json:  added plugin "${res.wiring.appJson.pluginPath}"`);
+    console.log(`  app.json:    added plugin "${res.wiring.appJson.pluginPath}"`);
   }
   if (res.wiring.packageJson?.wired) {
     console.log(
-      `  scripts:   added ${res.wiring.packageJson.added.join(", ")} (pm=${res.wiring.packageJson.pm})`,
+      `  scripts:     added ${res.wiring.packageJson.added.join(", ")} (pm=${res.wiring.packageJson.pm})`,
     );
   }
   if (res.wiring.babelHint) {
     console.log(
-      `  babel:     optional — add "${res.wiring.babelHint}" to plugins in babel.config.js`,
+      `  babel:       optional — add "${res.wiring.babelHint}" to plugins in babel.config.js`,
     );
   }
-  console.log("\nYou own every file in that folder. Customize freely; run `expo-android-kit diff` later to check upstream updates.\n");
+  if (res.wiring.metroHint) {
+    console.log(
+      `  metro:       optional — wrap getDefaultConfig with withExpoAndroidKitMetro from "${res.wiring.metroHint}"`,
+    );
+  }
+  console.log(
+    "\nYou own every file in that folder. Customize freely; run `expo-android-kit diff` later to check upstream updates.\n",
+  );
 }
 
 function cmdAdd(parsed) {
@@ -157,13 +265,13 @@ function cmdUpdate(parsed) {
   console.log("");
 }
 
-function main() {
+async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const cmd = parsed.positionals[0];
 
   switch (cmd) {
     case "init":
-      cmdInit(parsed);
+      await cmdInit(parsed);
       break;
     case "add":
       cmdAdd(parsed);
@@ -190,9 +298,7 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error(`[expo-android-kit] Error: ${error.message}`);
   process.exit(1);
-}
+});

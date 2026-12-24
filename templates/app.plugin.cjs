@@ -24,6 +24,7 @@ function withExpoAndroidKit(config, rawOptions = {}) {
     tryLoadPlugin("./plugin/cmake-cache.cjs", "withCmakeCache"),
     tryLoadPlugin("./plugin/product-flavors.cjs", "withProductFlavors"),
     tryLoadPlugin("./plugin/shared-keystore.cjs", "withSharedKeystore"),
+    tryLoadPlugin("./plugin/size-opt.cjs", "withSizeOptimization"),
   ].filter(Boolean);
 
   return plugins.reduce((next, pluginFn) => pluginFn(next, options), config);

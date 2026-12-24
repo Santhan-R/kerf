@@ -43,6 +43,17 @@ const DEFAULT_OPTIONS = {
   },
   sharedDebugKeystore: null,
   releaseSigningWithDebugKeystore: false,
+  sizeOptimization: {
+    enabled: true,
+    disableFrescoGif: true,
+    disableFrescoWebp: true,
+    shrinkResources: true,
+    stripReleaseLogs: true,
+    optimizeDrawables: true,
+    enableBundleCompression: null,
+    locales: ["en"],
+    packagingExcludes: null,
+  },
 };
 
 function capitalize(str) {
@@ -79,6 +90,11 @@ function resolvePluginOptions(raw = {}) {
     environments,
   };
 
+  const sizeOptimization = {
+    ...DEFAULT_OPTIONS.sizeOptimization,
+    ...(input.sizeOptimization || {}),
+  };
+
   return {
     gradle,
     cmake,
@@ -89,6 +105,7 @@ function resolvePluginOptions(raw = {}) {
         : DEFAULT_OPTIONS.sharedDebugKeystore,
     releaseSigningWithDebugKeystore:
       input.releaseSigningWithDebugKeystore ?? DEFAULT_OPTIONS.releaseSigningWithDebugKeystore,
+    sizeOptimization,
   };
 }
 
@@ -186,6 +203,16 @@ function resolveProjectConfig(projectRoot = process.cwd(), appEnv = process.env.
   };
 }
 
+function readKitManifest(kitDir = path.resolve(__dirname, "..")) {
+  const manifestPath = path.join(kitDir, "kit.json");
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   DEFAULT_FLAVORS,
   DEFAULT_OPTIONS,
@@ -193,6 +220,7 @@ module.exports = {
   isKitPluginName,
   resolvePluginOptions,
   readAppJson,
+  readKitManifest,
   extractPluginOptions,
   mapAppEnvToFlavor,
   resolveProjectConfig,

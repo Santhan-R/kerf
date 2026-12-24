@@ -318,25 +318,56 @@ function setupReversePorts(serial, ports) {
   }
 }
 
-function launchApp(serial, appId, namespace) {
+function buildDevClientUrl(scheme, metroUrl) {
+  if (!scheme || !metroUrl) return null;
+  const normalizedScheme = String(scheme).trim();
+  if (!normalizedScheme || /^https?$/i.test(normalizedScheme) || normalizedScheme.includes("_")) {
+    return null;
+  }
+  return `${normalizedScheme}://?__expo_url=${encodeURIComponent(metroUrl)}`;
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function launchApp(serial, appId, namespace, { url = null } = {}) {
   const component = `${appId}/${namespace}.MainActivity`;
-  console.log(`[ADB] Launching ${component}...`);
-  const result = runAdb(
-    [
-      "-s",
-      serial,
-      "shell",
-      "am",
-      "start",
-      "-a",
-      "android.intent.action.MAIN",
-      "-c",
-      "android.intent.category.LAUNCHER",
-      "-n",
-      component,
-    ],
-    { timeout: 10000 },
-  );
+  if (url) {
+    console.log(`[ADB] Launching ${component} -> ${url}`);
+  } else {
+    console.log(`[ADB] Launching ${component}...`);
+  }
+  const args = url
+    ? [
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-f",
+        "0x20000000",
+        "-n",
+        component,
+        "-d",
+        shellQuote(url),
+      ]
+    : [
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "-n",
+        component,
+      ];
+  const result = runAdb(args, { timeout: 10000 });
   if (result.status !== 0) {
     console.warn(`[ADB] Launch warning: ${String(result.stderr || result.stdout || "").trim()}`);
   }
@@ -355,6 +386,7 @@ module.exports = {
   detectLanIp,
   connectWifi,
   setupReversePorts,
+  buildDevClientUrl,
   launchApp,
   getDeviceStatePath,
 };

@@ -12,7 +12,7 @@ const MODULES = {
   core: {
     name: "core",
     description:
-      "Local CLI (run, apk [--aab], dev-apk, wifi, clean, doctor), multi-PM detection, cross-repo ccache, APK LRU disk cache, ADB & fingerprint helpers",
+      "Local CLI (run, apk [--aab], dev-apk, open, wifi, clean, doctor), multi-PM detection, cross-repo ccache, APK LRU cache, ADB, OSC 8 links & OS explorer reveal",
     dependsOn: [],
     files: [
       "cli.cjs",
@@ -23,6 +23,7 @@ const MODULES = {
       "lib/env.cjs",
       "lib/fingerprint.cjs",
       "lib/pm.cjs",
+      "lib/reveal.cjs",
       "lib/tools.cjs",
     ],
   },
@@ -53,12 +54,47 @@ const MODULES = {
     dependsOn: ["core"],
     files: ["plugin/shared-keystore.cjs"],
   },
+  "size-opt": {
+    name: "size-opt",
+    description:
+      "Persistent prebuild size optimizations: Fresco GIF/WebP toggles, locale resourceConfigurations, packaging excludes, R8 Log.v/d stripping & drawable WebP re-encoding",
+    dependsOn: ["core"],
+    files: ["plugin/size-opt.cjs"],
+  },
   "babel-lucide": {
     name: "babel-lucide",
     description:
-      "Extensible Metro/Babel barrel un-barreler (lucide-react-native, lodash, date-fns, plus custom barrel map)",
+      "Extensible Metro/Babel barrel un-barreler (lucide-react-native, lucide, @expo-google-fonts/*, lodash, date-fns, plus custom barrel map)",
     dependsOn: [],
     files: ["babel.cjs"],
+  },
+  "metro-perf": {
+    name: "metro-perf",
+    description:
+      "Metro config wrapper enforcing `inlineRequires: true` and standard non-runtime directory blockList exclusions",
+    dependsOn: [],
+    files: ["metro.cjs"],
+  },
+  hygiene: {
+    name: "hygiene",
+    description:
+      "Layer 2 static invariant checker (`cli.cjs check [--strict]`): hard errors (RN Image, font barrels, validator policy) & precommit critical warnings (assets, layout hooks, heavy SVGs, Metro)",
+    dependsOn: ["core"],
+    files: ["lib/hygiene.cjs"],
+  },
+  audit: {
+    name: "audit",
+    description:
+      "Layer 4 post-build APK/AAB zip, Metro sourcemap, R8 mapping.txt, and aapt2 locale analyzer with JSON baseline & CI budget gate (`cli.cjs audit`)",
+    dependsOn: ["core"],
+    files: ["lib/audit.cjs"],
+  },
+  bench: {
+    name: "bench",
+    description:
+      "Physical-device release benchmark runner (`cli.cjs bench`): cold-start TTID, dumpsys gfxinfo frame jank & dumpsys meminfo snapshots",
+    dependsOn: ["core"],
+    files: ["lib/bench.cjs"],
   },
   "task-runner": {
     name: "task-runner",
@@ -83,7 +119,12 @@ const PRESETS = {
     "cmake-cache",
     "product-flavors",
     "shared-keystore",
+    "size-opt",
     "babel-lucide",
+    "metro-perf",
+    "hygiene",
+    "audit",
+    "bench",
     "task-runner",
   ],
   minimal: ["core", "gradle-perf", "cmake-cache"],

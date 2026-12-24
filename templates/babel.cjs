@@ -6,7 +6,8 @@
  * thousands of unused files on cold bundles.
  *
  * Built-in support:
- *   - `lucide-react-native` (auto-detects v1 `./icons/*` vs v0 `dist/esm/icons/*`, preserves non-icon exports)
+ *   - `lucide-react-native` & `lucide` (auto-detects v1 `./icons/*` vs v0 `dist/esm/icons/*`, preserves non-icon exports)
+ *   - `@expo-google-fonts/*` (rewrites root barrel font weights to exact subpath folders e.g. `@expo-google-fonts/inter/500Medium`)
  *   - `lodash` -> `lodash/<member>` (only when `lodash` is installed)
  *   - `date-fns` -> `date-fns/<member>` (only when `date-fns` is installed)
  *
@@ -27,7 +28,8 @@ const SIMPLE_BARRELS = {
   },
 };
 
-const iconMapByPkgRoot = new Map();
+const iconMapByPkgKey = new Map();
+const fontWeightMapByPkgKey = new Map();
 const installedPkgCache = new Map();
 
 function isPackageInstalled(pkgName, searchRoot) {
@@ -65,14 +67,14 @@ function findPkgRootFromEntry(entryPath, expectedName) {
   return null;
 }
 
-function resolveLucidePkg(searchRoot) {
+function resolveLucidePkg(pkgName, searchRoot) {
   const searchPaths = searchRoot ? [searchRoot] : [process.cwd()];
   try {
-    const entryPath = require.resolve("lucide-react-native", { paths: searchPaths });
-    return findPkgRootFromEntry(entryPath, "lucide-react-native");
+    const entryPath = require.resolve(pkgName, { paths: searchPaths });
+    return findPkgRootFromEntry(entryPath, pkgName);
   } catch {
     for (const root of searchPaths) {
-      const candidate = path.join(root, "node_modules", "lucide-react-native", "package.json");
+      const candidate = path.join(root, "node_modules", pkgName, "package.json");
       if (fs.existsSync(candidate)) {
         try {
           return {
@@ -88,21 +90,20 @@ function resolveLucidePkg(searchRoot) {
   }
 }
 
-function buildLucideIconMap(pkgRoot, pkg) {
-  if (iconMapByPkgRoot.has(pkgRoot)) {
-    return iconMapByPkgRoot.get(pkgRoot);
+function buildLucideIconMap(pkgName, pkgRoot, pkg) {
+  const cacheKey = `${pkgName}::${pkgRoot}`;
+  if (iconMapByPkgKey.has(cacheKey)) {
+    return iconMapByPkgKey.get(cacheKey);
   }
 
   const map = new Map();
   try {
     const hasIconsSubpathExport = Boolean(pkg.exports && pkg.exports["./icons/*"]);
-    const targetPrefix = hasIconsSubpathExport
-      ? "lucide-react-native/icons/"
-      : "lucide-react-native/dist/esm/icons/";
+    const targetPrefix = hasIconsSubpathExport ? `${pkgName}/icons/` : `${pkgName}/dist/esm/icons/`;
 
     const candidates = [
-      path.join(pkgRoot, "dist", "esm", "lucide-react-native.mjs"),
-      path.join(pkgRoot, "dist", "esm", "lucide-react-native.js"),
+      path.join(pkgRoot, "dist", "esm", `${pkgName}.mjs`),
+      path.join(pkgRoot, "dist", "esm", `${pkgName}.js`),
       path.join(pkgRoot, "dist", "esm", "icons", "index.mjs"),
       path.join(pkgRoot, "dist", "esm", "icons", "index.js"),
     ];
@@ -111,15 +112,17 @@ function buildLucideIconMap(pkgRoot, pkg) {
       const src = fs.readFileSync(entry, "utf8");
       const isIconsIndex = path.basename(path.dirname(entry)) === "icons";
       const lineRegex = isIconsIndex
-        ? /export\s*\{([^}]+)\}\s*from\s*['"]\.\/([^/'"]+)\.(?:m?js)['"]/g
-        : /export\s*\{([^}]+)\}\s*from\s*['"]\.\/icons\/([^/'"]+)\.(?:m?js)['"]/g;
+        ? /export\s*\{([^}]+)\}\s*from\s*['"]\.\/([^/'"]+)\.(m?js)['"]/g
+        : /export\s*\{([^}]+)\}\s*from\s*['"]\.\/icons\/([^/'"]+)\.(m?js)['"]/g;
       let match;
       while ((match = lineRegex.exec(src)) !== null) {
         const slug = match[2];
+        const ext = match[3];
+        const suffix = hasIconsSubpathExport ? "" : `.${ext}`;
         for (const part of match[1].split(",")) {
           const asMatch = part.trim().match(/^default\s+as\s+([A-Za-z0-9_$]+)$/);
           if (asMatch) {
-            map.set(asMatch[1], `${targetPrefix}${slug}`);
+            map.set(asMatch[1], `${targetPrefix}${slug}${suffix}`);
           }
         }
       }
@@ -128,14 +131,45 @@ function buildLucideIconMap(pkgRoot, pkg) {
     // Fallback cleanly to barrel imports if package layout changes.
   }
 
-  iconMapByPkgRoot.set(pkgRoot, map);
+  iconMapByPkgKey.set(cacheKey, map);
   return map;
 }
 
-function getIconMapForRoot(searchRoot) {
-  const resolved = resolveLucidePkg(searchRoot);
+function getIconMapForRoot(pkgName, searchRoot) {
+  const resolved = resolveLucidePkg(pkgName, searchRoot);
   if (!resolved) return null;
-  return buildLucideIconMap(resolved.pkgRoot, resolved.pkg);
+  return buildLucideIconMap(pkgName, resolved.pkgRoot, resolved.pkg);
+}
+
+function getGoogleFontWeightMap(pkgName, searchRoot) {
+  const resolved = resolveLucidePkg(pkgName, searchRoot);
+  if (!resolved) return null;
+  const cacheKey = `${pkgName}::${resolved.pkgRoot}`;
+  if (fontWeightMapByPkgKey.has(cacheKey)) {
+    return fontWeightMapByPkgKey.get(cacheKey);
+  }
+
+  const map = new Map();
+  try {
+    for (const entry of fs.readdirSync(resolved.pkgRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (!/^\d{3}[A-Za-z]+$/.test(entry.name)) continue;
+      const weightIndex = path.join(resolved.pkgRoot, entry.name, "index.js");
+      if (!fs.existsSync(weightIndex)) continue;
+      const content = fs.readFileSync(weightIndex, "utf8");
+      const exportMatches = content.matchAll(
+        /(?:exports\.|export\s+(?:const|var|let)\s+)([A-Za-z0-9]+_\d{3}[A-Za-z]+)/g,
+      );
+      for (const match of exportMatches) {
+        map.set(match[1], `${pkgName}/${entry.name}`);
+      }
+    }
+  } catch {
+    // Fallback cleanly to barrel imports if font package layout changes.
+  }
+
+  fontWeightMapByPkgKey.set(cacheKey, map);
+  return map;
 }
 
 function expoAndroidKitBabelPlugin({ types: t }, pluginOpts = {}) {
@@ -149,8 +183,8 @@ function expoAndroidKitBabelPlugin({ types: t }, pluginOpts = {}) {
         const sourceName = nodePath.node.source.value;
         const searchRoot = state?.file?.opts?.root || state?.cwd || process.cwd();
 
-        if (sourceName === "lucide-react-native") {
-          const iconMap = getIconMapForRoot(searchRoot);
+        if (sourceName === "lucide-react-native" || sourceName === "lucide") {
+          const iconMap = getIconMapForRoot(sourceName, searchRoot);
           if (!iconMap || iconMap.size === 0) return;
 
           const replacements = [];
@@ -165,6 +199,39 @@ function expoAndroidKitBabelPlugin({ types: t }, pluginOpts = {}) {
                 replacements.push(
                   t.importDeclaration(
                     [t.importDefaultSpecifier(spec.local)],
+                    t.stringLiteral(target),
+                  ),
+                );
+                continue;
+              }
+            }
+            remaining.push(spec);
+          }
+
+          if (replacements.length === 0) return;
+          if (remaining.length > 0) {
+            replacements.push(t.importDeclaration(remaining, nodePath.node.source));
+          }
+          nodePath.replaceWithMultiple(replacements);
+          return;
+        }
+
+        if (/^@expo-google-fonts\/[^/]+$/.test(sourceName)) {
+          const weightMap = getGoogleFontWeightMap(sourceName, searchRoot);
+          if (!weightMap || weightMap.size === 0) return;
+
+          const replacements = [];
+          const remaining = [];
+          for (const spec of nodePath.node.specifiers) {
+            if (t.isImportSpecifier(spec) && spec.importKind !== "type") {
+              const importedName = t.isIdentifier(spec.imported)
+                ? spec.imported.name
+                : spec.imported.value;
+              const target = weightMap.get(importedName);
+              if (target) {
+                replacements.push(
+                  t.importDeclaration(
+                    [t.importSpecifier(spec.local, spec.imported)],
                     t.stringLiteral(target),
                   ),
                 );
