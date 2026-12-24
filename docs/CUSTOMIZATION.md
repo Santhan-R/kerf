@@ -1,18 +1,18 @@
 # Customization & Ownership Guide
 
-Because `expo-android-kit` copies plain `.cjs` files directly into your repo (default: `tools/android-kit/`), you and your coding agents can edit **any** file directly without forking an npm package or fighting upstream abstractions.
+Because `kerf` (`v0.3.0`, formerly `expo-android-kit`) copies plain `.cjs` files and markdown playbooks directly into your repo (default: `tools/kerf/`), you and your coding agents can edit **any** file directly without forking an npm package or fighting upstream abstractions.
 
 ---
 
 ## How Updates Work Without Losing Your Edits
 
-When you run `expo-android-kit init` or `add`, the kit writes `tools/android-kit/kit.json` with the SHA-256 hash of every original template file.
+When you run `kerf init` or `add`, the kit writes `tools/kerf/kerf.json` with the LF-normalized SHA-256 hash of every original template file.
 
-Later, when upstream `expo-android-kit` gets a fix (e.g. a new Gradle 10 / AGP / RN patch):
+Later, when upstream `kerf` gets a fix (e.g. a new Gradle / AGP / RN / WCAG patch):
 
 ```bash
 # 1. Inspect what changed upstream vs. what you customized
-npx expo-android-kit diff
+npx kerf diff
 
 # Statuses:
 #   up-to-date       — identical to latest upstream
@@ -21,13 +21,15 @@ npx expo-android-kit diff
 #   conflict         — both you and upstream changed it
 
 # 2. Apply safe updates (never touches customized or conflicting files)
-npx expo-android-kit update
+npx kerf update
 
 # 3. For conflicting files, write side-by-side `.incoming` files to merge manually
-npx expo-android-kit update --write-incoming
+npx kerf update --write-incoming
 ```
 
 Line endings (`\r\n` vs `\n`) are normalized before hashing so Windows/macOS git checkouts never trigger false conflicts.
+
+> **Backward Compatibility:** Existing `tools/android-kit/kit.json` installations (plus `scripts/android-kit/` and `.android-kit/`) are auto-discovered and updated in place without migration. Aliases `eak` / `expo-android-kit` (CLI), `babel-lucide` → `babel-unbarrel` (module), and `default`/`native` (presets) remain supported.
 
 ---
 
@@ -35,16 +37,16 @@ Line endings (`\r\n` vs `\n`) are normalized before hashing so Windows/macOS git
 
 ### 1. Configure Plugin Options in `app.json`
 
-By default, `expo-android-kit` uses safe single-flavor defaults (`flavors.enabled: false`, `sharedDebugKeystore: null`, `releaseSigningWithDebugKeystore: false`).
+By default, `kerf` uses safe single-flavor defaults (`flavors.enabled: false`, `sharedDebugKeystore: null`, `releaseSigningWithDebugKeystore: false`) with Gradle perf, CMake cache, 16 KB page size, and size optimizations enabled.
 
-To opt into multi-environment flavors (`dev`/`uat`/`prod`) and a shared debug keystore:
+To customize Gradle, CMake, size optimization, multi-environment flavors (`dev`/`uat`/`prod`), or a shared debug keystore:
 
 ```json
 {
   "expo": {
     "plugins": [
       [
-        "./tools/android-kit/app.plugin.cjs",
+        "./tools/kerf/app.plugin.cjs",
         {
           "gradle": {
             "jvmArgs": "-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC",
@@ -54,6 +56,17 @@ To opt into multi-environment flavors (`dev`/`uat`/`prod`) and a shared debug ke
           },
           "cmake": {
             "objectPathMax": 1024
+          },
+          "sizeOptimization": {
+            "enabled": true,
+            "disableFrescoGif": true,
+            "disableFrescoWebp": true,
+            "shrinkResources": true,
+            "stripReleaseLogs": true,
+            "optimizeDrawables": true,
+            "enableBundleCompression": null,
+            "locales": ["en"],
+            "packagingExcludes": null
           },
           "flavors": {
             "enabled": true,
@@ -76,11 +89,11 @@ To opt into multi-environment flavors (`dev`/`uat`/`prod`) and a shared debug ke
 ### 2. Customize the Interactive TUI (`task-runner/`)
 
 - **Auto-discovery (zero config):** `cli.cjs menu` automatically reads your `package.json` `scripts` and groups them into categories (or respects `//# 1 --- SECTION ---` comment keys if you use them).
-- **Custom task registry:** Create `eak.tasks.cjs` in your repo root (or keep `scripts/task-runner/tasks.config.js`):
+- **Custom task registry:** Create `eak.tasks.cjs` in your repo root (also checks `eak.tasks.js` and `scripts/task-runner/tasks.config.js`):
   ```js
   module.exports = {
     title: "MY APP CONTROL CENTER",
-    subtitle: "Expo 58 • Android + iOS",
+    subtitle: "Expo • Android + iOS",
     taskCategories: [
       {
         id: "android",
@@ -89,7 +102,7 @@ To opt into multi-environment flavors (`dev`/`uat`/`prod`) and a shared debug ke
         tasks: [
           {
             name: "android:usb",
-            command: "node ./tools/android-kit/cli.cjs run --usb",
+            command: "node ./tools/kerf/cli.cjs run --usb",
             description: "Run debug build on USB phone",
             env: ".env.dev",
             tags: ["android", "usb"],
@@ -99,24 +112,24 @@ To opt into multi-environment flavors (`dev`/`uat`/`prod`) and a shared debug ke
     ],
   };
   ```
-  Then run `node ./tools/android-kit/cli.cjs menu --sync` to sync `package.json` scripts from your config, or `--completion powershell | zsh | bash` to generate shell autocompletion.
-- **Colors & layout:** Edit `tools/android-kit/task-runner/styles.cjs` directly to match your brand RGB palette or banner text.
+  Then run `node ./tools/kerf/cli.cjs menu --sync` to sync `package.json` scripts from your config, or `--completion powershell | zsh | bash` to generate shell autocompletion.
+- **Colors & layout:** Edit `tools/kerf/task-runner/styles.cjs` directly to match your brand RGB palette or banner text.
 
-### 3. Add Custom Barrel Un-Barreling (`babel.cjs`)
+### 3. Customize Barrel Un-Barreling (`babel.cjs`) & Metro (`metro.cjs`)
 
-Add `"./tools/android-kit/babel.cjs"` to `babel.config.js`:
+Add `"./tools/kerf/babel.cjs"` to `babel.config.js`:
 
 ```js
 module.exports = function (api) {
   api.cache(true);
   return {
     presets: ["babel-preset-expo"],
-    plugins: ["./tools/android-kit/babel.cjs"],
+    plugins: ["./tools/kerf/babel.cjs"],
   };
 };
 ```
 
-To un-barrel another library (e.g. `@my-org/icons` or `remeda`), edit `SIMPLE_BARRELS` at the top of `tools/android-kit/babel.cjs` directly:
+To un-barrel another library (e.g. `@my-org/icons` or `remeda`), edit `SIMPLE_BARRELS` at the top of `tools/kerf/babel.cjs` directly:
 
 ```js
 const SIMPLE_BARRELS = {
@@ -126,12 +139,47 @@ const SIMPLE_BARRELS = {
 };
 ```
 
-### 4. Customize Gradle / CMake / Release Signing
+Wrap `metro.config.js` to enforce `inlineRequires: true` and exclude non-runtime directories:
 
-- **Third-party library needs AIDL or RenderScript?** Set `gradle.disableUnusedBuildFeatures: false` in `app.json`, or edit `tools/android-kit/plugin/gradle-perf.cjs` to re-enable only the specific feature.
-- **Custom release keystore (Play Store signing):** Keep `releaseSigningWithDebugKeystore: false` and wire your `signingConfigs.release` in `tools/android-kit/plugin/product-flavors.cjs` or a separate Expo config plugin.
-- **Different native C++ flags:** Edit `tools/android-kit/plugin/cmake-cache.cjs` directly (for example, to add `-DCMAKE_BUILD_TYPE` or custom NDK flags).
+```js
+const { getDefaultConfig } = require("expo/metro-config");
+const { withExpoAndroidKitMetro } = require("./tools/kerf/metro.cjs");
 
-### 5. Non-Expo / Native Kotlin / Nitro-UI Projects
+const config = getDefaultConfig(__dirname);
+module.exports = withExpoAndroidKitMetro(config, {
+  projectRoot: __dirname,
+  extraExcludedDirs: ["tmp", "e2e"],
+});
+```
 
-Run `npx expo-android-kit init --preset native` to copy only `core` + `task-runner` without Expo config plugins. The `lib/tools.cjs` (portable `ccache`, Ninja check, Dev Drive diagnostics), `lib/adb.cjs` (Wi-Fi ADB, ABI detection, `--fastdeploy`), and `task-runner/` modules have zero dependency on `expo`.
+### 4. Customize Hygiene Rules (`lib/hygiene.cjs`) & Pre-Commit (`lib/precommit.cjs`)
+
+- **Hygiene waivers:** Add `// eak-ignore <rule-id>` on an offending line (or within the top 5 lines of a file) for intentional exceptions.
+- **Hygiene preferences:** Configure `preferences.hygiene` inside `kerf.json` (e.g. `validator: "zod/mini" | "valibot" | "any"`, `enforceExpoImage`, `maxImageWidth`, `maxImageBytes`, `maxInlineSvgPaths`, `srcDir`, `assetsDir`).
+- **Pre-commit pipeline:** Override auto-discovered phases in `kerf.config.cjs` (or `preferences.precommit` in `kerf.json`):
+  ```js
+  module.exports = {
+    precommit: {
+      phase1: ["lint:fix", "format"],
+      phase2: ["design:test", "design:check", "typecheck", "lint", "android:check:strict"],
+    },
+  };
+  ```
+  Run `node ./tools/kerf/cli.cjs precommit --dry-run` to verify the plan, or use `--skip <names>` / `--only phase1|phase2`.
+
+### 5. Customize `DESIGN.md` Tokens & Audit Budgets
+
+- **Design tokens:** Edit `DESIGN.md` YAML front-matter (colors, spacing, radii, typography, `prefix`) and re-run `cli.cjs design --target css|uniwind|json`. Any pair failing WCAG 2.1 contrast (`4.5:1` text, `3.0:1` UI boundaries/focus) fails loudly with exact ratios. Customize rule pairs in `CONTRAST_RULES` inside `tools/kerf/design-tokens/index.cjs`.
+- **APK/AAB size budgets:** Generate a baseline with `cli.cjs audit --apk app-release.apk --write-baseline android-size-budget.json`, adjust allowed thresholds directly in JSON, and gate CI with `cli.cjs audit --apk app-release.apk --budget android-size-budget.json`.
+- **Device benchmarks:** Run `cli.cjs bench --runs 5 --json` (add `--skip-gfx` when you only want cold-start TTID + meminfo).
+
+### 6. Customize Gradle / CMake / 16 KB Page Size / Release Signing
+
+- **Third-party library needs AIDL or RenderScript?** Set `gradle.disableUnusedBuildFeatures: false` in `app.json`, or edit `tools/kerf/plugin/gradle-perf.cjs` to re-enable only the specific feature.
+- **Custom release keystore (Play Store signing):** Keep `releaseSigningWithDebugKeystore: false` and wire your `signingConfigs.release` in `tools/kerf/plugin/product-flavors.cjs` or a separate Expo config plugin.
+- **Custom native C++ or 16 KB flags:** Edit `tools/kerf/plugin/cmake-cache.cjs` or `tools/kerf/plugin/page-size-16k.cjs` directly.
+
+### 7. Non-Expo / Native Kotlin / Nitro-UI Projects & iOS Diagnostics
+
+- **Pure Android / Kotlin / Nitro / bare RN:** Run `npx kerf init --surface native-android` (alias `native`) to skip `expo/config-plugins` and patch `android/` directly with `node ./tools/kerf/cli.cjs gradle-patch --dry-run` / `gradle-patch`.
+- **iOS / Xcode diagnostics (macOS):** Add `ios-cli` (`npx kerf add ios-cli`) and run `node ./tools/kerf/cli.cjs ios doctor`, `--simulators`, or `--clean --dry-run` (safe no-op reporting on Windows/Linux).

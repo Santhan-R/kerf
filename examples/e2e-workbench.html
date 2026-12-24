@@ -1,0 +1,2021 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>kerf v0.3.0 — Live E2E Workbench</title>
+<style>
+/* @kerf-design-tokens-start */
+:root {
+  --color-kerf-canvas: #f4f3ef;
+  --color-kerf-halo: #e6ebf5;
+  --color-kerf-surface: #ffffff;
+  --color-kerf-ink: #111622;
+  --color-kerf-muted: #4e586b;
+  --color-kerf-line: #d7dbe2;
+  --color-kerf-edge: #6b7485;
+  --color-kerf-focus: #1642b8;
+  --color-kerf-action: #1642b8;
+  --color-kerf-depth: #0f2f8a;
+  --color-kerf-on-action: #ffffff;
+  --color-kerf-rim: #0b2266;
+  --color-kerf-tint: #eaeffa;
+  --color-kerf-danger: #b62e1f;
+  --color-kerf-island: #ffffff;
+  --color-kerf-shadow: #1116221f;
+  --color-kerf-brand: #1642b8;
+  --color-kerf-success: #0e6346;
+  --color-kerf-warning: #8c4600;
+  --color-kerf-info: #15528f;
+  --space-kerf-xs: 4px;
+  --space-kerf-sm: 8px;
+  --space-kerf-md: 12px;
+  --space-kerf-gutter: 16px;
+  --space-kerf-inset: 16px;
+  --space-kerf-section: 24px;
+  --space-kerf-row: 48px;
+  --space-kerf-target: 40px;
+  --space-kerf-button: 38px;
+  --radius-kerf-small: 6px;
+  --radius-kerf-control: 8px;
+  --radius-kerf-button: 8px;
+  --radius-kerf-group: 12px;
+  --radius-kerf-sheet: 16px;
+  --radius-kerf-island: 16px;
+  --radius-kerf-full: 9999px;
+}
+
+[data-theme="dark"] {
+  --color-kerf-canvas: #0e1117;
+  --color-kerf-halo: #182235;
+  --color-kerf-surface: #171c26;
+  --color-kerf-ink: #eef1f6;
+  --color-kerf-muted: #a4afc2;
+  --color-kerf-line: #2a3242;
+  --color-kerf-edge: #6f7d96;
+  --color-kerf-focus: #8cb3ff;
+  --color-kerf-action: #7ea8ff;
+  --color-kerf-depth: #5c8cf5;
+  --color-kerf-on-action: #0a101e;
+  --color-kerf-rim: #bfd5ff;
+  --color-kerf-tint: #1c2a44;
+  --color-kerf-danger: #ff9485;
+  --color-kerf-island: #1e2533;
+  --color-kerf-shadow: #00000073;
+  --color-kerf-brand: #99bcff;
+  --color-kerf-success: #6adba8;
+  --color-kerf-warning: #ffc278;
+  --color-kerf-info: #8cc8ff;
+}
+/* @kerf-design-tokens-end */
+
+:root {
+  --font-display: "Cabinet Grotesk", "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-body: "Satoshi", "General Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dur-fast: 110ms;
+  --dur-normal: 180ms;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: transparent;
+  color: var(--color-kerf-ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  width: 100%;
+  max-width: 728px;
+  margin: 0 auto;
+  padding: 4px 0;
+}
+
+.app.has-canvas-bg {
+  background-color: var(--color-kerf-canvas);
+  border-radius: var(--radius-kerf-group);
+  padding: 16px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Header */
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-kerf-line);
+}
+
+.brand-group {
+  min-width: 0;
+}
+
+.brand-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.version-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-kerf-brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.brand-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-kerf-muted);
+}
+
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-button);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.theme-btn:hover {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.theme-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.theme-btn:focus-visible,
+.tab-btn:focus-visible,
+.stage-btn:focus-visible,
+.swatch-btn:focus-visible,
+.ctrl-btn:focus-visible,
+.preset-btn:focus-visible,
+.scenario-btn:focus-visible,
+.text-input:focus-visible,
+input[type="range"]:focus-visible,
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--color-kerf-focus);
+  outline-offset: 2px;
+}
+
+/* Status summary strip */
+.run-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--color-kerf-surface);
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-group);
+}
+
+.run-stat {
+  min-width: 0;
+}
+
+.run-stat-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-kerf-muted);
+}
+
+.run-stat-val {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-kerf-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-stat-val.is-ok {
+  color: var(--color-kerf-success);
+}
+
+/* Tab bar */
+.tablist {
+  display: flex;
+  gap: 4px;
+  margin-top: 14px;
+  border-bottom: 1px solid var(--color-kerf-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 0 auto;
+  justify-content: center;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-kerf-muted);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.tab-btn:hover {
+  color: var(--color-kerf-ink);
+  background: var(--color-kerf-halo);
+}
+
+.tab-btn[aria-selected="true"] {
+  color: var(--color-kerf-brand);
+  border-bottom-color: var(--color-kerf-action);
+  background: transparent;
+}
+
+.tab-btn:active {
+  transform: translateY(1px);
+}
+
+.tabpanel {
+  padding-top: 16px;
+}
+
+.tabpanel[hidden] {
+  display: none;
+}
+
+/* Surfaces & Section Headings */
+.panel {
+  background: var(--color-kerf-surface);
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-group);
+  padding: 16px;
+}
+
+.panel + .panel {
+  margin-top: 14px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.panel-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-kerf-muted);
+}
+
+.inline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-kerf-small);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inline-badge.ok {
+  color: var(--color-kerf-success);
+  border: 1px solid var(--color-kerf-success);
+  background: var(--color-kerf-surface);
+}
+
+.inline-badge.fail {
+  color: var(--color-kerf-danger);
+  border: 1px solid var(--color-kerf-danger);
+  background: var(--color-kerf-surface);
+}
+
+.inline-badge.warn {
+  color: var(--color-kerf-warning);
+  border: 1px solid var(--color-kerf-warning);
+  background: var(--color-kerf-surface);
+}
+
+.inline-badge.info {
+  color: var(--color-kerf-info);
+  border: 1px solid var(--color-kerf-info);
+  background: var(--color-kerf-surface);
+}
+
+/* Tab 1: Pipeline */
+.stage-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stage-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.stage-btn:hover {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.stage-btn[aria-pressed="true"] {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+  box-shadow: inset 0 0 0 1px var(--color-kerf-focus);
+}
+
+.stage-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.stage-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-kerf-muted);
+}
+
+.stage-btn[aria-pressed="true"] .stage-num {
+  color: var(--color-kerf-brand);
+}
+
+.stage-name {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.stage-file {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+  word-break: break-word;
+}
+
+.stage-detail {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-kerf-line);
+}
+
+.stage-detail-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage-detail-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.stage-detail-cmd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-brand);
+  word-break: break-word;
+}
+
+.stage-detail-list {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-size: 13px;
+  color: var(--color-kerf-ink);
+}
+
+.stage-detail-list li + li {
+  margin-top: 4px;
+}
+
+.stage-detail-list code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-kerf-brand);
+}
+
+/* Contrast Chart */
+.chart-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--color-kerf-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.legend-dash {
+  width: 14px;
+  height: 0;
+  border-top: 1.5px dashed var(--color-kerf-edge);
+  display: inline-block;
+}
+
+.chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.chart-svg {
+  display: block;
+  width: 100%;
+  min-width: 310px;
+}
+
+.chart-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-kerf-line);
+  font-size: 12px;
+  color: var(--color-kerf-muted);
+}
+
+.chart-summary strong {
+  color: var(--color-kerf-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tab 2: Design Studio */
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.swatch-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.swatch-btn:hover {
+  border-color: var(--color-kerf-edge);
+  background: var(--color-kerf-halo);
+}
+
+.swatch-btn[aria-pressed="true"] {
+  border-color: var(--color-kerf-focus);
+  background: var(--color-kerf-tint);
+  box-shadow: inset 0 0 0 1px var(--color-kerf-focus);
+}
+
+.swatch-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.swatch-chip {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--color-kerf-edge);
+  flex-shrink: 0;
+}
+
+.swatch-meta {
+  min-width: 0;
+}
+
+.swatch-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.swatch-hex {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.token-inspector {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-canvas);
+}
+
+.inspector-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.inspector-chip {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--color-kerf-edge);
+  flex-shrink: 0;
+}
+
+.inspector-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.inspector-sub {
+  font-size: 12px;
+  color: var(--color-kerf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.copy-btn {
+  min-width: 104px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-small);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.copy-btn:hover {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.copy-btn:active {
+  transform: translateY(1px);
+}
+
+/* Type ramp */
+.type-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.type-row {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-kerf-line);
+}
+
+.type-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.type-spec {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.type-sample {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Controls & validation */
+.ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 96px;
+  padding: 0 14px;
+  border-radius: var(--radius-kerf-button);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.ctrl-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.98);
+}
+
+.ctrl-btn.primary {
+  background: var(--color-kerf-action);
+  color: var(--color-kerf-on-action);
+  border: 1px solid var(--color-kerf-rim);
+}
+
+.ctrl-btn.primary:hover:not(:disabled) {
+  background: var(--color-kerf-depth);
+}
+
+.ctrl-btn.secondary {
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  border: 1px solid var(--color-kerf-edge);
+}
+
+.ctrl-btn.secondary:hover:not(:disabled) {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.ctrl-btn.danger {
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-danger);
+  border: 1px solid var(--color-kerf-danger);
+}
+
+.ctrl-btn.danger:hover:not(:disabled) {
+  background: var(--color-kerf-halo);
+}
+
+.ctrl-btn:disabled {
+  background: var(--color-kerf-canvas);
+  color: var(--color-kerf-muted);
+  border: 1px solid var(--color-kerf-line);
+  cursor: not-allowed;
+}
+
+.ctrl-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--color-kerf-muted);
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-kerf-line);
+  align-items: start;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.text-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.text-input.is-invalid {
+  border-color: var(--color-kerf-danger);
+  box-shadow: inset 0 0 0 1px var(--color-kerf-danger);
+}
+
+.field-msg {
+  margin: 5px 0 0;
+  font-size: 12px;
+  min-height: 18px;
+}
+
+.field-msg.err {
+  color: var(--color-kerf-danger);
+  font-weight: 500;
+}
+
+.field-msg.ok {
+  color: var(--color-kerf-success);
+}
+
+/* Operational states */
+.state-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-kerf-line);
+}
+
+.state-card {
+  padding: 9px 10px;
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-canvas);
+}
+
+.state-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.state-head.pending { color: var(--color-kerf-info); }
+.state-head.stale { color: var(--color-kerf-warning); }
+.state-head.unavailable { color: var(--color-kerf-danger); }
+.state-head.zero { color: var(--color-kerf-ink); }
+
+.state-copy {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+  line-height: 1.35;
+}
+
+/* Tab 3: Perf Gate */
+.verdict-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-kerf-control);
+  border: 1px solid var(--color-kerf-success);
+  background: var(--color-kerf-canvas);
+}
+
+.verdict-box.is-fail {
+  border-color: var(--color-kerf-danger);
+}
+
+.verdict-box.is-unverified {
+  border-color: var(--color-kerf-warning);
+}
+
+.verdict-code {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.verdict-box.is-pass .verdict-code { color: var(--color-kerf-success); }
+.verdict-box.is-fail .verdict-code { color: var(--color-kerf-danger); }
+.verdict-box.is-unverified .verdict-code { color: var(--color-kerf-warning); }
+
+.verdict-reason {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--color-kerf-ink);
+}
+
+.verdict-exit {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-kerf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.scenario-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.scenario-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-small);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.scenario-btn:hover {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.sim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slider-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.slider-label {
+  font-weight: 600;
+}
+
+.slider-val {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-kerf-brand);
+}
+
+input[type="range"] {
+  width: 100%;
+  accent-color: var(--color-kerf-action);
+  cursor: pointer;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-kerf-line);
+}
+
+.check-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.check-item input {
+  accent-color: var(--color-kerf-action);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+/* Tab 4: Skills & Presets */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.data-table th {
+  padding: 7px 8px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-kerf-muted);
+  border-bottom: 1px solid var(--color-kerf-edge);
+  white-space: nowrap;
+}
+
+.data-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--color-kerf-line);
+  vertical-align: top;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table th.num,
+.data-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-folder {
+  font-weight: 600;
+  color: var(--color-kerf-ink);
+  white-space: nowrap;
+}
+
+.skill-repo {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+}
+
+.preset-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 9px 10px;
+  border: 1px solid var(--color-kerf-edge);
+  border-radius: var(--radius-kerf-control);
+  background: var(--color-kerf-surface);
+  color: var(--color-kerf-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.preset-btn:hover {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+}
+
+.preset-btn[aria-pressed="true"] {
+  background: var(--color-kerf-tint);
+  border-color: var(--color-kerf-focus);
+  box-shadow: inset 0 0 0 1px var(--color-kerf-focus);
+}
+
+.preset-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.preset-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.preset-counts {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mod-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.mod-tag {
+  padding: 3px 8px;
+  border: 1px solid var(--color-kerf-line);
+  border-radius: var(--radius-kerf-small);
+  background: var(--color-kerf-canvas);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-kerf-ink);
+}
+
+.footer-note {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-kerf-line);
+  font-size: 11px;
+  color: var(--color-kerf-muted);
+}
+
+/* Responsive */
+@media (max-width: 600px) {
+  .app { padding: 12px; }
+  .topbar { flex-wrap: wrap; }
+  .run-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stage-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .swatch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .state-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sim-grid { grid-template-columns: 1fr; }
+  .preset-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .type-row { grid-template-columns: 1fr; gap: 2px; }
+  .field-grid { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand-group">
+      <h1 class="brand-title">kerf <span class="version-tag">v0.3.0</span></h1>
+      <p class="brand-sub">Live E2E workbench in <span class="mono">.kerf-demo/</span> &middot; TanStack Start + Vite (<span class="mono">"type": "module"</span>)</p>
+    </div>
+    <button id="themeToggle" class="theme-btn" type="button" aria-label="Switch color theme">
+      <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <span id="themeLabel">Dark</span>
+    </button>
+  </header>
+
+  <section class="run-strip" aria-label="Live verification summary">
+    <div class="run-stat">
+      <span class="run-stat-label">WCAG 2.1 Gate</span>
+      <span class="run-stat-val is-ok">30 / 30 passed</span>
+    </div>
+    <div class="run-stat">
+      <span class="run-stat-label">Perf Gate Tests</span>
+      <span class="run-stat-val is-ok">3 / 3 passed</span>
+    </div>
+    <div class="run-stat">
+      <span class="run-stat-label">Live GitHub Skills</span>
+      <span class="run-stat-val is-ok">7 / 7 verified</span>
+    </div>
+    <div class="run-stat">
+      <span class="run-stat-label">Runtime Deps</span>
+      <span class="run-stat-val">0 deps &middot; 32 files</span>
+    </div>
+  </section>
+
+  <nav class="tablist" role="tablist" aria-label="Showcase sections">
+    <button class="tab-btn" role="tab" id="tab-pipeline" aria-controls="panel-pipeline" aria-selected="true" type="button">
+      Pipeline &amp; Contrast
+    </button>
+    <button class="tab-btn" role="tab" id="tab-studio" aria-controls="panel-studio" aria-selected="false" tabindex="-1" type="button">
+      Design Studio
+    </button>
+    <button class="tab-btn" role="tab" id="tab-perf" aria-controls="panel-perf" aria-selected="false" tabindex="-1" type="button">
+      Perf Gate
+    </button>
+    <button class="tab-btn" role="tab" id="tab-skills" aria-controls="panel-skills" aria-selected="false" tabindex="-1" type="button">
+      Live Skills &amp; Kit
+    </button>
+  </nav>
+
+  <!-- TAB 1: PIPELINE & CONTRAST -->
+  <section id="panel-pipeline" class="tabpanel" role="tabpanel" aria-labelledby="tab-pipeline">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">4-Stage Design Workflow</h2>
+          <p class="panel-note">Select a stage to inspect the real artifact generated during this run.</p>
+        </div>
+        <span class="inline-badge ok">EXIT 0</span>
+      </div>
+      <div id="stageStrip" class="stage-strip" role="group" aria-label="Workflow stages"></div>
+      <div id="stageDetail" class="stage-detail" aria-live="polite"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">WCAG 2.1 contrast ratios (<span id="chartModeLabel">Light</span> theme)</h2>
+          <p class="panel-note">All 15 semantic pairs computed from <span class="mono">src/lib/design-tokens.json</span>.</p>
+        </div>
+        <span class="inline-badge ok">15 / 15 PASS</span>
+      </div>
+      <div class="chart-legend" aria-hidden="true">
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--color-kerf-action);"></span>Text pair (&ge; 4.5:1)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--color-kerf-info);"></span>UI boundary (&ge; 3.0:1)</span>
+        <span class="legend-item"><span class="legend-dash"></span>Gate threshold</span>
+      </div>
+      <div class="chart-wrap">
+        <svg id="contrastChart" class="chart-svg" viewBox="0 0 680 340" height="340" role="img" aria-label="Horizontal bar chart of WCAG 2.1 contrast ratios for all 15 semantic token pairs"></svg>
+      </div>
+      <div id="chartSummary" class="chart-summary"></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: DESIGN STUDIO -->
+  <section id="panel-studio" class="tabpanel" role="tabpanel" aria-labelledby="tab-studio" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Semantic Color Tokens</h2>
+          <p class="panel-note">Compiled from <span class="mono">DESIGN.md</span> (<span class="mono">prefix: kerf</span>). Click any swatch to inspect contrast.</p>
+        </div>
+        <span id="studioThemeTag" class="inline-badge info">LIGHT</span>
+      </div>
+      <div id="swatchGrid" class="swatch-grid"></div>
+      <div id="tokenInspector" class="token-inspector" aria-live="polite"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Typography &amp; Tactile Controls</h2>
+          <p class="panel-note">Rotated pairing from <span class="mono">craft-toolbox.md</span>: Cabinet Grotesk, Satoshi, IBM Plex Mono.</p>
+        </div>
+      </div>
+      <div id="typeList" class="type-list"></div>
+
+      <div class="field-grid" style="margin-top:14px;">
+        <div>
+          <label class="field-label" for="prefixInput">CSS Token Prefix (live validation)</label>
+          <input id="prefixInput" class="text-input" type="text" value="kerf" spellcheck="false" autocomplete="off" aria-describedby="prefixMsg" />
+          <p id="prefixMsg" class="field-msg ok">Valid: emits --color-kerf-&lt;role&gt; custom properties.</p>
+        </div>
+        <div class="ctrl-row" style="padding-top:20px;">
+          <button id="btnLoadingToggle" class="ctrl-btn primary" type="button">Sync tokens</button>
+        </div>
+      </div>
+
+      <div class="ctrl-row" style="margin-top:12px;">
+        <button class="ctrl-btn secondary" type="button">Inspect diff</button>
+        <button class="ctrl-btn danger" type="button">Veto release</button>
+        <button class="ctrl-btn" type="button" disabled>Approve gate</button>
+      </div>
+      <p class="ctrl-hint"><strong>Approve gate</strong> is disabled until physical release traces pass <span class="mono">check.cjs</span> with exit code <span class="mono">0</span>.</p>
+
+      <div class="state-grid" aria-label="Operational state distinction">
+        <div class="state-card">
+          <div class="state-head pending">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            Pending
+          </div>
+          <p class="state-copy">Trace upload running. Previous baseline kept visible.</p>
+        </div>
+        <div class="state-card">
+          <div class="state-head stale">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            Stale
+          </div>
+          <p class="state-copy">Captured 14h ago before token edit. Re-run required.</p>
+        </div>
+        <div class="state-card">
+          <div class="state-head unavailable">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5 19L19 5"/></svg>
+            Unavailable
+          </div>
+          <p class="state-copy">No physical device connected. Never shown as 0 ms.</p>
+        </div>
+        <div class="state-card">
+          <div class="state-head zero">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+            Zero
+          </div>
+          <p class="state-copy">Measured 0 missed frames across 300 active frames.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: PERF GATE SIMULATOR -->
+  <section id="panel-perf" class="tabpanel" role="tabpanel" aria-labelledby="tab-perf" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Physical Release Perf Gate (<span class="mono">check.cjs</span>)</h2>
+          <p class="panel-note">Exact <span class="mono">evaluate()</span> rules vs. 120Hz baseline (<span class="mono">8.33ms</span> budget, <span class="mono">38ms</span> p95, <span class="mono">2/300</span> missed).</p>
+        </div>
+        <span class="inline-badge ok">check.test.cjs 3/3</span>
+      </div>
+
+      <div id="verdictBox" class="verdict-box is-pass" role="status" aria-live="polite">
+        <div>
+          <div id="verdictCode" class="verdict-code">PASS (0)</div>
+          <p id="verdictReason" class="verdict-reason">Candidate meets frame and feedback budgets without regression.</p>
+        </div>
+        <div id="verdictExit" class="verdict-exit">exitCode = 0</div>
+      </div>
+
+      <div class="scenario-bar" role="group" aria-label="Quick presets">
+        <button class="scenario-btn" type="button" data-preset="pass">Nominal Pass</button>
+        <button class="scenario-btn" type="button" data-preset="latency">Latency Regression</button>
+        <button class="scenario-btn" type="button" data-preset="frames">Frame Drop Spike</button>
+        <button class="scenario-btn" type="button" data-preset="debug">Emulator / Debug</button>
+        <button class="scenario-btn" type="button" data-preset="dup">Duplicate Trace</button>
+      </div>
+
+      <div class="sim-grid">
+        <div class="slider-field">
+          <div class="slider-top"><label class="slider-label" for="simP95">Candidate p95 latency</label><span id="simP95Val" class="slider-val">35 ms</span></div>
+          <input id="simP95" type="range" min="12" max="80" step="1" value="35" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-top"><label class="slider-label" for="simMissed">Missed frames (of <span id="simFramesInline">300</span>)</label><span id="simMissedVal" class="slider-val">1 (0.33%)</span></div>
+          <input id="simMissed" type="range" min="0" max="15" step="1" value="1" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-top"><label class="slider-label" for="simRuns">Runs (min 3)</label><span id="simRunsVal" class="slider-val">3</span></div>
+          <input id="simRuns" type="range" min="1" max="6" step="1" value="3" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-top"><label class="slider-label" for="simInputs">Inputs (min 30)</label><span id="simInputsVal" class="slider-val">30</span></div>
+          <input id="simInputs" type="range" min="10" max="60" step="5" value="30" />
+        </div>
+        <div class="slider-field" style="grid-column: 1 / -1;">
+          <div class="slider-top"><label class="slider-label" for="simFrames">Active frames (min 300)</label><span id="simFramesVal" class="slider-val">300</span></div>
+          <input id="simFrames" type="range" min="150" max="600" step="50" value="300" />
+        </div>
+      </div>
+
+      <div class="check-row">
+        <label class="check-item"><input id="simPhysical" type="checkbox" checked /> Physical device</label>
+        <label class="check-item"><input id="simRelease" type="checkbox" checked /> Release build</label>
+        <label class="check-item"><input id="simDistinct" type="checkbox" checked /> Distinct trace files</label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Candidate vs. Gate Ceilings</h2>
+          <p class="panel-note">Ceiling is <span class="mono">min(50ms, baseline p95)</span> and <span class="mono">min(1.00%, baseline miss rate)</span>.</p>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="perfChart" class="chart-svg" viewBox="0 0 680 120" height="120" role="img" aria-label="Budget comparison bars for p95 press feedback and missed frame rate"></svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: LIVE SKILLS & KIT -->
+  <section id="panel-skills" class="tabpanel" role="tabpanel" aria-labelledby="tab-skills" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Live GitHub Skills (<span class="mono">skills-lock.json</span> v2)</h2>
+          <p class="panel-note">Fetched during this E2E run across 5 tarball downloads (reusing <span class="mono">google-gemini/demolab</span>).</p>
+        </div>
+        <span class="inline-badge ok">7 / 7 VERIFIED</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Skill folder</th>
+              <th>Source repo</th>
+              <th>Commit</th>
+              <th class="num">Files</th>
+              <th>SHA-256</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="skillsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Registry Preset Inspector</h2>
+          <p class="panel-note">Total registry: <span class="mono">21</span> modules &middot; <span class="mono">50</span> templates &middot; <span class="mono">29</span> catalog skills / <span class="mono">8</span> packs &middot; <span class="mono">0</span> runtime deps.</p>
+        </div>
+      </div>
+      <div id="presetTabs" class="preset-tabs" role="group" aria-label="Registry presets"></div>
+      <div id="presetSummary" style="margin-top:12px; font-size:12px; color:var(--color-kerf-muted);"></div>
+      <div id="presetMods" class="mod-list"></div>
+    </div>
+  </section>
+
+  <footer class="footer-note">
+    <span>Built inside gitignored <span class="mono">.kerf-demo/</span> &middot; Zero external requests &middot; Compiled from <span class="mono">DESIGN.md</span></span>
+    <span class="mono">node ./tools/kerf/cli.cjs design --target css --check &rarr; 0</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // Exact compiled tokens from .kerf-demo/src/lib/design-tokens.json
+  const TOKENS = {
+    light: {
+      canvas: "#f4f3ef", halo: "#e6ebf5", surface: "#ffffff", ink: "#111622",
+      muted: "#4e586b", line: "#d7dbe2", edge: "#6b7485", focus: "#1642b8",
+      action: "#1642b8", depth: "#0f2f8a", onAction: "#ffffff", rim: "#0b2266",
+      tint: "#eaeffa", danger: "#b62e1f", island: "#ffffff", shadow: "#1116221f",
+      brand: "#1642b8", success: "#0e6346", warning: "#8c4600", info: "#15528f"
+    },
+    dark: {
+      canvas: "#0e1117", halo: "#182235", surface: "#171c26", ink: "#eef1f6",
+      muted: "#a4afc2", line: "#2a3242", edge: "#6f7d96", focus: "#8cb3ff",
+      action: "#7ea8ff", depth: "#5c8cf5", onAction: "#0a101e", rim: "#bfd5ff",
+      tint: "#1c2a44", danger: "#ff9485", island: "#1e2533", shadow: "#00000073",
+      brand: "#99bcff", success: "#6adba8", warning: "#ffc278", info: "#8cc8ff"
+    }
+  };
+
+  // Exact 15 WCAG 2.1 rules from tools/kerf/design-tokens/index.cjs
+  const CONTRAST_RULES = [
+    ["ink", "surface", 4.5],
+    ["ink", "canvas", 4.5],
+    ["onAction", "depth", 4.5],
+    ["brand", "surface", 4.5],
+    ["onAction", "action", 4.5],
+    ["info", "surface", 4.5],
+    ["success", "surface", 4.5],
+    ["muted", "surface", 4.5],
+    ["warning", "surface", 4.5],
+    ["muted", "canvas", 4.5],
+    ["danger", "surface", 4.5],
+    ["focus", "canvas", 3.0],
+    ["focus", "surface", 3.0],
+    ["edge", "surface", 3.0],
+    ["edge", "canvas", 3.0]
+  ];
+
+  // Exact stages from this E2E run
+  const STAGES = [
+    {
+      num: "01", name: "Discovery", shortFile: "brief.md", file: "docs/design/brief.md", badge: "LOCKED",
+      cmd: "Stage 1 · craft-toolbox.md + web-inspiration.md",
+      points: [
+        "Selected Concept A: Architectural Paper & Deep Slate with mineral cobalt actions and vermilion veto hue.",
+        "Rotated typography off Inter + Plus Jakarta Sans onto Cabinet Grotesk, Satoshi, and IBM Plex Mono.",
+        "Locked anti-slop banlist: zero gradients, no eyebrow-pill spam, explicit pending/stale/unavailable/zero states."
+      ]
+    },
+    {
+      num: "02", name: "Tokens", file: "DESIGN.md", badge: "30 / 30 PASS",
+      cmd: "node ./tools/kerf/cli.cjs design --target css --check",
+      points: [
+        "Authored identical light & dark key sets (20 color roles, 9 spacing, 7 radii, 9 type roles, 6 motion keys).",
+        "Emitted src/global.css (:root + [data-theme=\"dark\"]) and src/lib/design-tokens.json with prefix kerf.",
+        "Zero contrast failures on first compile (15 light + 15 dark checks passed, exit code 0)."
+      ]
+    },
+    {
+      num: "03", name: "Build", file: "PRECEDENCE.md", badge: "ESM SAFE",
+      cmd: "node ./tools/kerf/cli.cjs skills verify && doctor",
+      points: [
+        "Applied PRECEDENCE.md: Performance Gate (1) > DESIGN.md (2) > design-taste-frontend (3) > web semantics (4).",
+        "Built single-file self-contained demo.html with exact compiled CSS tokens and zero external requests.",
+        "Verified .cjs templates execute cleanly inside \"type\": \"module\" TanStack Start project on Node v26.15.0."
+      ]
+    },
+    {
+      num: "04", name: "Verify", shortFile: "handoff.md", file: "docs/design/handoff.md", badge: "3 / 3 PASS",
+      cmd: "node --test ./tools/kerf/design-kit/check.test.cjs",
+      points: [
+        "Ran check.test.cjs inside .kerf-demo/: 3/3 passed in 198.29 ms (PASS/FAIL/UNVERIFIED + distinct traces).",
+        "Verified interactive Light/Dark switch, live WCAG ratios, prefix validation, and check.cjs simulator.",
+        "Confirmed git status -sb stays completely clean because .kerf-demo/ is gitignored."
+      ]
+    }
+  ];
+
+  // Exact real data from .kerf-demo/skills-lock.json v2
+  const SKILLS = [
+    { folder: "deep-research", repo: "google-gemini/demolab", commit: "5fea8df", files: 1, hash: "ce9566b6" },
+    { folder: "design-taste-frontend", repo: "Leonxlnx/taste-skill", commit: "bada7b7", files: 3531, hash: "26b6cd5d" },
+    { folder: "impeccable", repo: "pbakaus/impeccable", commit: "a6ee310", files: 62, hash: "08b22981" },
+    { folder: "make-interfaces-feel-better", repo: "jakubkrehel/make-interfaces-feel-better", commit: "e692f3a", files: 10, hash: "10a4f4d9" },
+    { folder: "nano-banana-parallax", repo: "google-gemini/demolab", commit: "5fea8df", files: 6, hash: "36ff525f" },
+    { folder: "research-visuals", repo: "google-gemini/demolab", commit: "5fea8df", files: 3, hash: "037f84d4" },
+    { folder: "vercel-web-guidelines", repo: "vercel-labs/agent-skills", commit: "18e8440", files: 2, hash: "fcbcb524" }
+  ];
+
+  // Exact real data from src/registry.js
+  const PRESETS = {
+    "expo-mobile": {
+      files: 48,
+      note: "Full Expo / React Native stack with design-kit, Android perf, flavors, audit, bench, and hygiene.",
+      modules: ["core","task-runner","precommit","design-tokens","design-kit","skills","android-cli","gradle-perf","cmake-cache","page-size-16k","expo-plugin","product-flavors","shared-keystore","size-opt","audit","bench","babel-unbarrel","metro-perf","hygiene"]
+    },
+    "native-android": {
+      files: 24,
+      note: "Framework-agnostic Kotlin / Nitro / bare RN Android toolchain via direct gradle-native patcher.",
+      modules: ["core","task-runner","precommit","android-cli","gradle-perf","cmake-cache","page-size-16k","shared-keystore","size-opt","audit","bench","gradle-native"]
+    },
+    "web": {
+      files: 32,
+      note: "Installed in this demo: universal design system, 4-stage workflow, task runner, and skill integrity verifier.",
+      modules: ["core","task-runner","precommit","design-tokens","design-kit","skills"]
+    },
+    "minimal": {
+      files: 13,
+      note: "Lean Android build acceleration subset: Gradle tuning, CMake ccache, and 16 KB page-size alignment.",
+      modules: ["core","android-cli","gradle-perf","cmake-cache","page-size-16k","expo-plugin"]
+    }
+  };
+
+  const TYPE_RAMP = [
+    { role: "display", family: "var(--font-display)", size: 28, lh: 34, weight: 800, sample: "Exact tolerance UI" },
+    { role: "title", family: "var(--font-display)", size: 20, lh: 26, weight: 700, sample: "Architectural Slate" },
+    { role: "heading", family: "var(--font-display)", size: 16, lh: 22, weight: 700, sample: "Semantic Token Gate" },
+    { role: "metric", family: "var(--font-mono)", size: 22, lh: 26, weight: 700, sample: "18.08:1  ·  8.33 ms" },
+    { role: "body", family: "var(--font-body)", size: 14, lh: 21, weight: 400, sample: "Every semantic pair is compiled from DESIGN.md front matter." },
+    { role: "label", family: "var(--font-body)", size: 12, lh: 16, weight: 600, sample: "WCAG 2.1 AA · Verified" },
+    { role: "mono", family: "var(--font-mono)", size: 12, lh: 17, weight: 500, sample: "sha256: ce9566b6eea8486a..." }
+  ];
+
+  const SWATCH_KEYS = [
+    "canvas", "surface", "island", "tint",
+    "ink", "muted", "line", "edge",
+    "action", "depth", "onAction", "focus",
+    "brand", "success", "warning", "danger"
+  ];
+
+  const prefersDark = Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const state = {
+    theme: prefersDark ? "dark" : "light",
+    explicitTheme: false,
+    stageIdx: 0,
+    swatchKey: "action",
+    preset: "web",
+    loading: false
+  };
+
+  // WCAG 2.1 luminance & contrast ratio
+  function relLum(hex) {
+    const h = hex.replace("#", "").slice(0, 6);
+    const rgb = [0, 2, 4].map((i) => {
+      const c = parseInt(h.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  }
+
+  function contrastRatio(a, b) {
+    const l1 = relLum(a);
+    const l2 = relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function cssVarName(key) {
+    return "--color-kerf-" + key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+  }
+
+  // Theme toggle
+  const themeBtn = document.getElementById("themeToggle");
+  const themeLabel = document.getElementById("themeLabel");
+  const themeIcon = document.getElementById("themeIcon");
+
+  function applyTheme(next) {
+    state.theme = next;
+    document.documentElement.setAttribute("data-theme", next);
+    const isDark = next === "dark";
+    themeLabel.textContent = isDark ? "Light" : "Dark";
+    themeIcon.innerHTML = isDark
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+    document.getElementById("chartModeLabel").textContent = isDark ? "Dark" : "Light";
+    document.getElementById("studioThemeTag").textContent = isDark ? "DARK" : "LIGHT";
+    renderContrastChart();
+    renderSwatches();
+    renderTokenInspector();
+    renderPerfChart();
+  }
+
+  themeBtn.addEventListener("click", () => {
+    state.explicitTheme = true;
+    const appEl = document.querySelector(".app");
+    if (appEl) appEl.classList.add("has-canvas-bg");
+    applyTheme(state.theme === "light" ? "dark" : "light");
+  });
+
+  // Tabs with keyboard navigation
+  const tabBtns = Array.from(document.querySelectorAll('[role="tab"]'));
+  const tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+  function selectTab(btn) {
+    tabBtns.forEach((b) => {
+      const active = b === btn;
+      b.setAttribute("aria-selected", String(active));
+      b.tabIndex = active ? 0 : -1;
+    });
+    tabPanels.forEach((p) => {
+      p.hidden = p.id !== btn.getAttribute("aria-controls");
+    });
+  }
+
+  tabBtns.forEach((btn, idx) => {
+    btn.addEventListener("click", () => selectTab(btn));
+    btn.addEventListener("keydown", (e) => {
+      let next = idx;
+      if (e.key === "ArrowRight") next = (idx + 1) % tabBtns.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + tabBtns.length) % tabBtns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabBtns.length - 1;
+      else return;
+      e.preventDefault();
+      tabBtns[next].focus();
+      selectTab(tabBtns[next]);
+    });
+  });
+
+  // Tab 1: Pipeline stages
+  const stageStrip = document.getElementById("stageStrip");
+  const stageDetail = document.getElementById("stageDetail");
+
+  function renderStages() {
+    stageStrip.innerHTML = STAGES.map((s, i) => `
+      <button class="stage-btn" type="button" aria-pressed="${i === state.stageIdx}" data-idx="${i}">
+        <span class="stage-num">${s.num}</span>
+        <span class="stage-name">${s.name}</span>
+        <span class="stage-file">${s.shortFile || s.file}</span>
+      </button>
+    `).join("");
+    stageStrip.querySelectorAll(".stage-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.stageIdx = Number(b.dataset.idx);
+        renderStages();
+      });
+    });
+    const cur = STAGES[state.stageIdx];
+    stageDetail.innerHTML = `
+      <div class="stage-detail-top">
+        <h3 class="stage-detail-title">Stage ${cur.num}: ${cur.name} <span style="color:var(--color-kerf-muted); font-weight:500;">&middot; ${cur.file}</span></h3>
+        <span class="stage-detail-cmd">${cur.cmd}</span>
+      </div>
+      <ul class="stage-detail-list">
+        ${cur.points.map((pt) => `<li>${pt}</li>`).join("")}
+      </ul>
+    `;
+  }
+
+  // Tab 1: Subtractive editorial SVG bar chart (research-visuals style)
+  function renderContrastChart() {
+    const svg = document.getElementById("contrastChart");
+    const pal = TOKENS[state.theme];
+    const items = CONTRAST_RULES.map(([fg, bg, min]) => ({
+      label: `${fg} / ${bg}`,
+      min,
+      ratio: contrastRatio(pal[fg], pal[bg])
+    })).sort((a, b) => b.ratio - a.ratio);
+
+    const W = 680;
+    const labelW = 132;
+    const rightPad = 56;
+    const plotX = labelW;
+    const plotW = W - labelW - rightPad;
+    const maxVal = 20;
+    const topPad = 24;
+    const rowH = 20;
+    const barH = 11;
+    const plotBottom = topPad + items.length * rowH;
+
+    const xOf = (v) => plotX + (Math.min(v, maxVal) / maxVal) * plotW;
+
+    const x3 = xOf(3.0).toFixed(1);
+    const x45 = xOf(4.5).toFixed(1);
+    const x10 = xOf(10).toFixed(1);
+    const x15 = xOf(15).toFixed(1);
+    const x20 = xOf(20).toFixed(1);
+
+    let markup = `
+      <rect x="0" y="0" width="${W}" height="340" fill="${pal.surface}" />
+      <line x1="${plotX}" y1="${topPad - 4}" x2="${plotX}" y2="${plotBottom}" stroke="${pal.line}" stroke-width="1" />
+      <line x1="${x3}" y1="${topPad - 4}" x2="${x3}" y2="${plotBottom}" stroke="${pal.info}" stroke-width="1.2" stroke-dasharray="3 3" />
+      <line x1="${x45}" y1="${topPad - 4}" x2="${x45}" y2="${plotBottom}" stroke="${pal.edge}" stroke-width="1.2" stroke-dasharray="3 3" />
+      <text x="${x3}" y="${topPad - 9}" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" font-weight="600" fill="${pal.info}">3.0</text>
+      <text x="${x45}" y="${topPad - 9}" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" font-weight="600" fill="${pal.muted}">4.5 AA</text>
+      <text x="${x10}" y="${topPad - 9}" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" fill="${pal.muted}">10</text>
+      <text x="${x15}" y="${topPad - 9}" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" fill="${pal.muted}">15</text>
+      <text x="${x20}" y="${topPad - 9}" text-anchor="end" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" fill="${pal.muted}">20:1</text>
+    `;
+
+    items.forEach((d, i) => {
+      const y = topPad + i * rowH;
+      const by = y + (rowH - barH) / 2;
+      const bw = Math.max(2, (Math.min(d.ratio, maxVal) / maxVal) * plotW);
+      const barColor = d.min === 3.0 ? pal.info : pal.action;
+      markup += `
+        <text x="${labelW - 10}" y="${by + barH - 2}" text-anchor="end" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" fill="${pal.ink}">${d.label}</text>
+        <rect x="${plotX}" y="${by}" width="${bw.toFixed(1)}" height="${barH}" rx="2" fill="${barColor}" />
+        <text x="${(plotX + bw + 6).toFixed(1)}" y="${by + barH - 2}" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" font-weight="600" fill="${pal.ink}">${d.ratio.toFixed(2)}:1</text>
+      `;
+    });
+
+    svg.innerHTML = markup;
+
+    const textPairs = items.filter((d) => d.min === 4.5);
+    const uiPairs = items.filter((d) => d.min === 3.0);
+    const minText = textPairs[textPairs.length - 1];
+    const minUi = uiPairs[uiPairs.length - 1];
+    const maxPair = items[0];
+
+    document.getElementById("chartSummary").innerHTML = `
+      <span>Highest: <strong>${maxPair.label} ${maxPair.ratio.toFixed(2)}:1</strong></span>
+      <span>Tightest AA text: <strong>${minText.label} ${minText.ratio.toFixed(2)}:1</strong></span>
+      <span>Tightest UI edge: <strong>${minUi.label} ${minUi.ratio.toFixed(2)}:1</strong></span>
+    `;
+  }
+
+  // Tab 2: Design Studio
+  function renderSwatches() {
+    const grid = document.getElementById("swatchGrid");
+    const pal = TOKENS[state.theme];
+    grid.innerHTML = SWATCH_KEYS.map((k) => `
+      <button class="swatch-btn" type="button" data-key="${k}" aria-pressed="${k === state.swatchKey}">
+        <span class="swatch-chip" style="background:${pal[k]};"></span>
+        <span class="swatch-meta">
+          <span class="swatch-name">${k}</span>
+          <span class="swatch-hex">${pal[k]}</span>
+        </span>
+      </button>
+    `).join("");
+    grid.querySelectorAll(".swatch-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.swatchKey = b.dataset.key;
+        renderSwatches();
+        renderTokenInspector();
+      });
+    });
+  }
+
+  function renderTokenInspector() {
+    const box = document.getElementById("tokenInspector");
+    const k = state.swatchKey;
+    const pal = TOKENS[state.theme];
+    const altMode = state.theme === "light" ? "dark" : "light";
+    const varName = cssVarName(k);
+    const hex = pal[k];
+    const altHex = TOKENS[altMode][k];
+    let ratioText = "";
+    if (k === "onAction") {
+      ratioText = `${contrastRatio(hex, pal.action).toFixed(2)}:1 on action`;
+    } else if (k === "surface" || k === "canvas" || k === "island" || k === "tint") {
+      ratioText = `${contrastRatio(pal.ink, hex).toFixed(2)}:1 with ink`;
+    } else if (k === "action" || k === "depth") {
+      ratioText = `${contrastRatio(pal.onAction, hex).toFixed(2)}:1 with onAction`;
+    } else {
+      ratioText = `${contrastRatio(hex, pal.surface).toFixed(2)}:1 on surface`;
+    }
+
+    box.innerHTML = `
+      <div class="inspector-left">
+        <span class="inspector-chip" style="background:${hex};"></span>
+        <div>
+          <div class="inspector-title">${varName}: ${hex}</div>
+          <div class="inspector-sub">${ratioText} &middot; ${altMode}: <span class="mono">${altHex}</span></div>
+        </div>
+      </div>
+      <button id="copyTokenBtn" class="copy-btn" type="button">Copy var()</button>
+    `;
+
+    const copyBtn = document.getElementById("copyTokenBtn");
+    copyBtn.addEventListener("click", () => {
+      const text = `var(${varName})`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      copyBtn.textContent = "Copied var()";
+      window.setTimeout(() => { copyBtn.textContent = "Copy var()"; }, 1100);
+    });
+  }
+
+  function renderTypeRamp() {
+    document.getElementById("typeList").innerHTML = TYPE_RAMP.map((t) => `
+      <div class="type-row">
+        <div class="type-spec">${t.role} &middot; ${t.size}/${t.lh} w${t.weight}</div>
+        <div class="type-sample" style="font-family:${t.family}; font-size:${t.size}px; line-height:${t.lh}px; font-weight:${t.weight}; font-variant-numeric:tabular-nums;">${t.sample}</div>
+      </div>
+    `).join("");
+  }
+
+  // Inline validation for prefix input
+  const prefixInput = document.getElementById("prefixInput");
+  const prefixMsg = document.getElementById("prefixMsg");
+  prefixInput.addEventListener("input", () => {
+    const val = prefixInput.value.trim();
+    if (/^[a-z][a-z0-9-]{1,14}$/.test(val)) {
+      prefixInput.classList.remove("is-invalid");
+      prefixMsg.className = "field-msg ok";
+      prefixMsg.textContent = `Valid: emits --color-${val}-<role> custom properties.`;
+    } else {
+      prefixInput.classList.add("is-invalid");
+      prefixMsg.className = "field-msg err";
+      prefixMsg.textContent = "Use 2-15 lowercase letters, digits, or hyphens starting with a letter.";
+    }
+  });
+
+  // Loading toggle preserving target width
+  const btnLoading = document.getElementById("btnLoadingToggle");
+  btnLoading.addEventListener("click", () => {
+    if (state.loading) return;
+    state.loading = true;
+    btnLoading.disabled = true;
+    btnLoading.textContent = "Syncing...";
+    window.setTimeout(() => {
+      state.loading = false;
+      btnLoading.disabled = false;
+      btnLoading.textContent = "Synced 30/30";
+      window.setTimeout(() => { btnLoading.textContent = "Sync tokens"; }, 1200);
+    }, 850);
+  });
+
+  // Tab 3: Exact check.cjs evaluate() simulator
+  const BASELINE = { runs: 3, inputs: 30, frames: 300, missed: 2, p95Ms: 38, trace: "traces/before.trace" };
+  const sim = {
+    p95: document.getElementById("simP95"),
+    missed: document.getElementById("simMissed"),
+    runs: document.getElementById("simRuns"),
+    inputs: document.getElementById("simInputs"),
+    frames: document.getElementById("simFrames"),
+    physical: document.getElementById("simPhysical"),
+    release: document.getElementById("simRelease"),
+    distinct: document.getElementById("simDistinct")
+  };
+
+  function evaluateCheck(report) {
+    const reasons = [];
+    if (!report.physical) reasons.push("physical device required");
+    if (!report.release) reasons.push("release build required");
+    if (report.candidate.runs < 3) reasons.push(`runs ${report.candidate.runs} < 3`);
+    if (report.candidate.inputs < 30) reasons.push(`inputs ${report.candidate.inputs} < 30`);
+    if (report.candidate.frames < 300) reasons.push(`frames ${report.candidate.frames} < 300`);
+    if (report.baseline.trace === report.candidate.trace) reasons.push("baseline & candidate trace paths are identical");
+    if (reasons.length > 0) {
+      return { code: 2, label: "UNVERIFIED (2)", reason: "Incomplete evidence: " + reasons.join("; ") + "." };
+    }
+    const feedbackLimit = Math.min(50, report.baseline.p95Ms);
+    const missLimit = Math.min(0.01, report.baseline.missed / report.baseline.frames);
+    const candMissRate = report.candidate.missed / report.candidate.frames;
+    const fails = [];
+    if (report.candidate.p95Ms > feedbackLimit) {
+      fails.push(`p95 ${report.candidate.p95Ms}ms > limit ${feedbackLimit}ms`);
+    }
+    if (candMissRate > missLimit) {
+      fails.push(`missed ${(candMissRate * 100).toFixed(2)}% > limit ${(missLimit * 100).toFixed(2)}%`);
+    }
+    if (fails.length > 0) {
+      return { code: 1, label: "FAIL (1)", reason: "Budget veto: " + fails.join("; ") + "." };
+    }
+    return {
+      code: 0,
+      label: "PASS (0)",
+      reason: `Within limits: p95 ${report.candidate.p95Ms}ms <= ${feedbackLimit}ms, missed ${(candMissRate * 100).toFixed(2)}% <= ${(missLimit * 100).toFixed(2)}%.`
+    };
+  }
+
+  function renderPerfChart() {
+    const p95 = Number(sim.p95.value);
+    const frames = Number(sim.frames.value);
+    const missed = Math.min(Number(sim.missed.value), frames);
+    const missPct = (missed / frames) * 100;
+    const feedbackLimit = Math.min(50, BASELINE.p95Ms);
+    const missLimitPct = Math.min(1.0, (BASELINE.missed / BASELINE.frames) * 100);
+    const pal = TOKENS[state.theme];
+
+    const svg = document.getElementById("perfChart");
+    const xStart = 152;
+    const maxW = 445;
+
+    const p95Max = 80;
+    const p95W = Math.min(maxW, (p95 / p95Max) * maxW);
+    const p95LimX = xStart + (feedbackLimit / p95Max) * maxW;
+    const p95Color = p95 > feedbackLimit ? pal.danger : pal.success;
+
+    const missMax = 5;
+    const missW = Math.min(maxW, (missPct / missMax) * maxW);
+    const missLimX = xStart + (missLimitPct / missMax) * maxW;
+    const missColor = missPct > missLimitPct ? pal.danger : pal.success;
+
+    svg.innerHTML = `
+      <rect x="0" y="0" width="680" height="120" fill="${pal.surface}" />
+
+      <text x="140" y="38" text-anchor="end" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11.5" fill="${pal.ink}">p95 press feedback</text>
+      <rect x="${xStart}" y="26" width="${maxW}" height="16" rx="3" fill="${pal.halo}" />
+      <rect x="${xStart}" y="26" width="${p95W.toFixed(1)}" height="16" rx="3" fill="${p95Color}" />
+      <line x1="${p95LimX.toFixed(1)}" y1="19" x2="${p95LimX.toFixed(1)}" y2="49" stroke="${pal.ink}" stroke-width="1.5" stroke-dasharray="3 2" />
+      <text x="${p95LimX.toFixed(1)}" y="14" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" fill="${pal.muted}">limit ${feedbackLimit}ms</text>
+      <text x="${xStart + maxW + 10}" y="38" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${p95Color}">${p95} ms</text>
+
+      <text x="140" y="88" text-anchor="end" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11.5" fill="${pal.ink}">missed frame rate</text>
+      <rect x="${xStart}" y="76" width="${maxW}" height="16" rx="3" fill="${pal.halo}" />
+      <rect x="${xStart}" y="76" width="${Math.max(0, missW).toFixed(1)}" height="16" rx="3" fill="${missColor}" />
+      <line x1="${missLimX.toFixed(1)}" y1="69" x2="${missLimX.toFixed(1)}" y2="99" stroke="${pal.ink}" stroke-width="1.5" stroke-dasharray="3 2" />
+      <text x="${missLimX.toFixed(1)}" y="64" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="9.5" fill="${pal.muted}">limit ${missLimitPct.toFixed(2)}%</text>
+      <text x="${xStart + maxW + 10}" y="88" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${missColor}">${missPct.toFixed(2)}%</text>
+
+      <text x="${xStart}" y="112" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="${pal.muted}">Baseline: 120Hz (8.33ms budget) · 3 runs · 30 inputs · 300 frames · 2 missed (0.67%) · 38ms p95</text>
+    `;
+  }
+
+  function updatePerf() {
+    const p95Ms = Number(sim.p95.value);
+    const frames = Number(sim.frames.value);
+    const missed = Math.min(Number(sim.missed.value), frames);
+    const runs = Number(sim.runs.value);
+    const inputs = Number(sim.inputs.value);
+
+    document.getElementById("simP95Val").textContent = `${p95Ms} ms`;
+    document.getElementById("simFramesInline").textContent = String(frames);
+    document.getElementById("simMissedVal").textContent = `${missed} (${((missed / frames) * 100).toFixed(2)}%)`;
+    document.getElementById("simRunsVal").textContent = String(runs);
+    document.getElementById("simInputsVal").textContent = String(inputs);
+    document.getElementById("simFramesVal").textContent = String(frames);
+
+    const verdict = evaluateCheck({
+      device: "Pixel 8",
+      hz: 120,
+      scenario: "primary-action-press",
+      physical: sim.physical.checked,
+      release: sim.release.checked,
+      baseline: BASELINE,
+      candidate: {
+        runs, inputs, frames, missed, p95Ms,
+        trace: sim.distinct.checked ? "traces/after.trace" : "traces/before.trace"
+      }
+    });
+
+    const box = document.getElementById("verdictBox");
+    box.className = "verdict-box " + (verdict.code === 0 ? "is-pass" : verdict.code === 1 ? "is-fail" : "is-unverified");
+    document.getElementById("verdictCode").textContent = verdict.label;
+    document.getElementById("verdictReason").textContent = verdict.reason;
+    document.getElementById("verdictExit").textContent = `exitCode = ${verdict.code}`;
+    renderPerfChart();
+  }
+
+  Object.values(sim).forEach((el) => {
+    el.addEventListener("input", updatePerf);
+    el.addEventListener("change", updatePerf);
+  });
+
+  document.querySelectorAll(".scenario-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.preset;
+      sim.runs.value = 3; sim.inputs.value = 30; sim.frames.value = 300;
+      sim.physical.checked = true; sim.release.checked = true; sim.distinct.checked = true;
+      sim.p95.value = 35; sim.missed.value = 1;
+      if (p === "latency") { sim.p95.value = 52; }
+      else if (p === "frames") { sim.missed.value = 7; }
+      else if (p === "debug") { sim.physical.checked = false; sim.release.checked = false; }
+      else if (p === "dup") { sim.distinct.checked = false; }
+      updatePerf();
+    });
+  });
+
+  // Tab 4: Skills & Presets
+  function renderSkills() {
+    document.getElementById("skillsBody").innerHTML = SKILLS.map((s) => `
+      <tr>
+        <td><span class="skill-folder">${s.folder}</span></td>
+        <td><span class="skill-repo">${s.repo}</span></td>
+        <td class="mono">${s.commit}</td>
+        <td class="num">${s.files.toLocaleString("en-US")}</td>
+        <td class="mono">${s.hash}...</td>
+        <td><span class="inline-badge ok">OK</span></td>
+      </tr>
+    `).join("");
+  }
+
+  function renderPresets() {
+    const tabs = document.getElementById("presetTabs");
+    tabs.innerHTML = Object.entries(PRESETS).map(([name, info]) => `
+      <button class="preset-btn" type="button" data-preset="${name}" aria-pressed="${name === state.preset}">
+        <span class="preset-name">${name}</span>
+        <span class="preset-counts">${info.modules.length} mod &middot; ${info.files} files</span>
+      </button>
+    `).join("");
+    tabs.querySelectorAll(".preset-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.preset = b.dataset.preset;
+        renderPresets();
+      });
+    });
+    const cur = PRESETS[state.preset];
+    document.getElementById("presetSummary").innerHTML = `<strong>${state.preset}</strong>: ${cur.note}`;
+    document.getElementById("presetMods").innerHTML = cur.modules.map((m) => `<span class="mod-tag">${m}</span>`).join("");
+  }
+
+  // Initial render
+  applyTheme(state.theme);
+  renderStages();
+  renderTypeRamp();
+  updatePerf();
+  renderSkills();
+  renderPresets();
+})();
+</script>
+</body>
+</html>

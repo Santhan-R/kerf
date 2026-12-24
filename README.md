@@ -1,10 +1,33 @@
 # kerf
 
-A **shadcn-style**, zero-dependency, cross-platform, framework-agnostic & agent-agnostic engineering and design kit (`v0.3.0`, formerly `expo-android-kit`).
+**A shadcn-style, zero-dependency, cross-platform, framework-agnostic & agent-agnostic engineering and design kit.**
 
-Instead of locking build scripts, Gradle patches, design compilers, and agent workflows inside `node_modules`, `kerf` copies clean, readable `.cjs` modules and markdown playbooks directly into your repository (default: `tools/kerf/`). **You own the code** — customize any file directly, commit it to git, and pull upstream improvements whenever you want with `diff` and `update`.
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-0e6346?style=flat-square)](#philosophy)
+[![Runtime](https://img.shields.io/badge/runtime-Node%2018%2B%20%7C%20Bun-1642b8?style=flat-square)](#philosophy)
+[![Modules](https://img.shields.io/badge/modules-21%20%2850%20templates%29-15528f?style=flat-square)](#module-catalog)
+[![Agent Skills](https://img.shields.io/badge/skills-29%20%288%20packs%29-4e586b?style=flat-square)](#agent-skills-kerf-skills)
+[![License: MIT](https://img.shields.io/badge/license-MIT-8c4600?style=flat-square)](LICENSE)
+
+Instead of locking build scripts, Gradle patches, design compilers, and agent workflows inside `node_modules`, `kerf` (`v0.3.0`, formerly `expo-android-kit`) copies clean, readable `.cjs` modules and markdown playbooks directly into your repository (default: `tools/kerf/`). **You own the code** — customize any file directly, commit it to git, and pull upstream improvements whenever you want with `diff` and `update`.
 
 CLI aliases: `kerf`, `krf`, `eak` (plus `expo-android-kit` for backward compatibility).
+
+## Live Demo & Showcase
+
+Open the self-contained interactive workbench ([`examples/e2e-workbench.html`](examples/e2e-workbench.html)) directly in any browser — zero server, zero external requests — or walk through all three end-to-end flows in [**docs/DEMO.md**](docs/DEMO.md).
+
+<a href="examples/e2e-workbench.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench-light.png" />
+    <img alt="kerf v0.3.0 Live E2E Design Studio & WCAG 2.1 Workbench" src="docs/assets/workbench-light.png" width="100%" />
+  </picture>
+</a>
+
+> Captured from a real `kerf init --preset web --yes --skills web-default,editorial-visuals` run against a TanStack Start + Vite ESM repo: **30/30 WCAG 2.1 contrast checks** passing across light & dark themes, **3/3 `check.cjs` perf gate tests**, and **7/7 live GitHub skills** verified in `skills-lock.json` v2.
+
+- **Interactive Showcase:** [`examples/e2e-workbench.html`](examples/e2e-workbench.html) (*Pipeline & Contrast*, *Design Studio*, *Perf Gate*, *Live Skills & Kit*)
+- **End-to-End Walkthroughs:** [`docs/DEMO.md`](docs/DEMO.md) (Web/TanStack/Electron/Tauri, Expo/React Native, and pure native Android/Kotlin/Nitro)
 
 ## Philosophy
 
@@ -18,25 +41,27 @@ With `kerf`:
 
 ## Quickstart
 
-Pick the preset that matches your repository:
+Run directly from GitHub right now (or via `npx kerf` once published to npm):
 
 ```bash
-# Expo / React Native (full build perf, design kit, hygiene, audit, bench & skills)
-npx kerf init --surface expo-mobile --skills mobile-default
+# Expo / React Native (full build perf, 16 KB page size, size-opt, design kit, hygiene, audit, bench & skills)
+npx github:Santhan-R/kerf init --surface expo-mobile --skills mobile-default
 
 # Pure native Android / Kotlin / Nitro / bare RN (direct Gradle/CMake patching, no Expo)
-npx kerf init --surface native-android
+npx github:Santhan-R/kerf init --surface native-android
 
 # Web / TanStack Start / Vite / Next / PWA / Electron / Tauri (design-tokens, design-kit & skills)
-npx kerf init --surface web --skills web-default
+npx github:Santhan-R/kerf init --surface web --skills web-default
 
 # Minimal Expo Android perf only (Gradle tuning + CMake ccache + 16 KB page size)
-npx kerf init --surface minimal
+npx github:Santhan-R/kerf init --surface minimal
 ```
 
-(`--surface` and `--preset` are interchangeable; `default` aliases `expo-mobile` and `native` aliases `native-android`. In an interactive TTY without flags, `kerf init` auto-detects the surface & framework — Expo, React Native, `@tanstack/react-start`, Vite, Next, Astro, SvelteKit, Nuxt, Remix, React Router, SolidStart, Electron, Tauri, Capacitor, PWA, or pure Gradle — and prompts you to confirm.)
+If installed globally (`npm i -g github:Santhan-R/kerf` or from npm), replace `npx github:Santhan-R/kerf` with `kerf` (or `krf`).
 
-Add individual modules or customize target directory:
+> `--surface` and `--preset` are interchangeable; `default` aliases `expo-mobile` and `native` aliases `native-android`. In an interactive TTY without flags, `kerf init` auto-detects the surface & framework — Expo, React Native, `@tanstack/react-start`, Vite, Next, Astro, SvelteKit, Nuxt, Remix, React Router, SolidStart, Electron, Tauri, Capacitor, PWA, or pure Gradle — and prompts you to confirm.
+
+Add individual modules later or customize the target directory:
 
 ```bash
 # Add modules later (dependencies expand automatically)
@@ -58,7 +83,7 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 
 21 layered modules (50 template files) grouped by platform responsibility:
 
-### Universal
+### Universal (6)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
@@ -69,7 +94,7 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 | `design-kit` | `design-kit/**` (18 files) | 4-stage design-system workflow, `PRECEDENCE.md`, focused surface-aware references (`craft-toolbox.md`, `web-inspiration.md`, `web-motion-stack.md`, `media-3d-stack.md`), `DESIGN.md` & brief templates, and `check.cjs` perf gate + tests |
 | `skills` | `skills/sync.cjs` | Local agent-skills integrity verifier (`cli.cjs skills [status\|list\|verify]`) against `skills-lock.json` |
 
-### Android / Gradle
+### Android / Gradle (8)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
@@ -82,7 +107,7 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 | `audit` | `lib/audit.cjs` | Post-build APK/AAB zip, Metro sourcemap, R8 `mapping.txt` & `aapt2` locale analyzer with JSON baseline & CI budget gate |
 | `bench` | `lib/bench.cjs` | Physical-device release benchmark runner: cold-start TTID, `dumpsys gfxinfo` frame jank & `dumpsys meminfo` snapshots |
 
-### React Native / JS
+### React Native / JS (3)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
@@ -90,13 +115,13 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 | `metro-perf` | `metro.cjs` | Metro config wrapper enforcing `inlineRequires: true` and standard non-runtime `blockList` exclusions |
 | `hygiene` | `lib/hygiene.cjs` | Static invariant checker (`cli.cjs check [--strict]`): hard errors (RN `Image`, font barrels, validator policy) & warnings |
 
-### iOS / Xcode
+### iOS / Xcode (1)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
 | `ios-cli` | `lib/ios.cjs` | Cross-platform-safe iOS/Xcode environment diagnostics, simulator listing & DerivedData cleanup (`cli.cjs ios`) |
 
-### Framework Adapters
+### Framework Adapters (3)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
@@ -138,8 +163,8 @@ Pass `--dry-run` or `--force` as needed. Set `GITHUB_TOKEN` / `GH_TOKEN` to rais
 
 ```bash
 node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target uniwind
-node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target css --out-css src/tokens.css --out-json src/tokens.json
-node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target json --out-json src/tokens.json
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target css --out-css src/global.css --out-json src/lib/design-tokens.json
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target json --out-json src/lib/design-tokens.json
 node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target uniwind --check
 node --test ./tools/kerf/design-kit/check.test.cjs
 node ./tools/kerf/design-kit/check.cjs perf-report.json
@@ -150,21 +175,24 @@ node ./tools/kerf/design-kit/check.cjs perf-report.json
 `init` wires scripts into `package.json` using `bun --no-env-file` (for Bun repos) or `node` (for pnpm/yarn/npm repos):
 
 ```bash
-bun run s                   # Interactive TUI task runner (or: pnpm run s / npm run s)
-bun run android             # Build/cache-hit/skip, install, launch & start Metro
-bun run android:usb         # Physical USB with adb reverse
-bun run build:apk           # Single-arch arm64-v8a release APK
+bun run s                             # Interactive TUI task runner (or: pnpm run s / npm run s)
+bun run android                       # Build/cache-hit/skip, install, launch & start Metro
+bun run android:usb                   # Physical USB with adb reverse
+bun run build:apk                     # Single-arch arm64-v8a release APK
 node ./tools/kerf/cli.cjs apk --aab   # Signed/minified Play Store AAB
-bun run build:dev-apk       # Cached Dev Client APK
-bun run android:doctor      # SDK, Dev Drive, CMake/Ninja, ccache, APK cache, ADB
-bun run android:check       # Static hygiene invariants (--strict for CI)
-bun run android:audit       # APK/AAB zip, sourcemap, R8 & locale analyzer
-bun run android:bench       # Device TTID, gfxinfo jank & meminfo benchmark
-bun run android:patch       # Direct Gradle/CMake patcher (native-android preset)
-bun run design:sync         # Compile DESIGN.md tokens with WCAG contrast gate
-bun run precommit           # Parallelized multi-PM pre-commit pipeline
-bun run skills:verify       # Verify local agent skills against skills-lock.json
-bun run clean:native        # Reclaim build artifacts while preserving prebuilts & ccache
+bun run build:dev-apk                 # Cached Dev Client APK
+bun run android:doctor                # SDK, Dev Drive, CMake/Ninja, ccache, APK cache, ADB
+bun run android:check                 # Static hygiene invariants (--strict for CI)
+bun run android:audit                 # APK/AAB zip, sourcemap, R8 & locale analyzer
+bun run android:bench                 # Device TTID, gfxinfo jank & meminfo benchmark
+bun run android:patch                 # Direct Gradle/CMake patcher (native-android preset)
+bun run ios:doctor                    # iOS/Xcode diagnostics, simulators & DerivedData (macOS)
+bun run design:sync                   # Compile DESIGN.md tokens with WCAG contrast gate
+bun run design:check                  # Verify token outputs & WCAG contrast without writing
+bun run design:test                   # Run design-kit check.test.cjs perf-gate unit tests
+bun run precommit                     # Parallelized multi-PM pre-commit pipeline
+bun run skills:verify                 # Verify local agent skills against skills-lock.json
+bun run clean:native                  # Reclaim build artifacts while preserving prebuilts & ccache
 ```
 
 ## Backward Compatibility
@@ -176,8 +204,9 @@ Existing **`expo-android-kit`** installations continue to work seamlessly withou
 
 ## Documentation
 
-- [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — Cross-repo `ccache`, AGP feature trimming, APK LRU cache, device-fingerprint skips, R8/AAB, and Babel un-barreling.
-- [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — Editing copied files safely, customizing Gradle/flavors/TUI/Babel, and merging upstream updates with `diff` / `update`.
+- [**End-to-End Demos**](docs/DEMO.md) — Web/TanStack/Electron/Tauri live workbench walkthrough, Expo/RN mobile flow, and pure native Android/Kotlin/Nitro Gradle patching.
+- [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — Cross-repo `ccache`, AGP feature trimming, 16 KB page size, APK size optimization, Metro/Babel performance, audit/bench, and WCAG token gating.
+- [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — Editing copied files safely, customizing Gradle/flavors/size-opt/Metro/Babel/TUI/precommit, and merging upstream updates with `diff` / `update`.
 - [**Machine Setup & Portability**](docs/MACHINE-SETUP.md) — Windows 11 Dev Drive (ReFS), environment variables, Defender exclusions, macOS, Linux, and CI.
 
 ## License
