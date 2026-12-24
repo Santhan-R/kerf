@@ -122,6 +122,8 @@ function isKitPluginName(name) {
   if (typeof name !== "string") return false;
   const normalized = name.replace(/\\/g, "/");
   return (
+    normalized === "kerf" ||
+    normalized.endsWith("/kerf") ||
     normalized === "expo-android-kit" ||
     normalized.endsWith("/expo-android-kit") ||
     normalized.endsWith("/app.plugin.cjs") ||
@@ -204,13 +206,16 @@ function resolveProjectConfig(projectRoot = process.cwd(), appEnv = process.env.
 }
 
 function readKitManifest(kitDir = path.resolve(__dirname, "..")) {
-  const manifestPath = path.join(kitDir, "kit.json");
-  if (!fs.existsSync(manifestPath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  } catch {
-    return null;
+  for (const filename of ["kerf.json", "kit.json"]) {
+    const manifestPath = path.join(kitDir, filename);
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 module.exports = {

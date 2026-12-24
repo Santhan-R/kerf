@@ -1,6 +1,6 @@
-# expo-android-kit — Agent Guidelines
+# kerf — Agent Guidelines
 
-Shadcn-style, zero-dependency Expo & Android build optimization kit (`v0.2.0`, MIT). Copies plain, editable `.cjs` modules directly into target repositories (`tools/android-kit/`) with SHA-256 `kit.json` tracking for safe `diff` / `update`.
+Shadcn-style, zero-dependency, cross-platform, framework-agnostic & agent-agnostic engineering and design kit (`v0.3.0`, MIT, formerly `expo-android-kit`; CLI aliases `kerf` / `krf` / `eak` / `expo-android-kit`). Copies plain, editable `.cjs` modules and design playbooks directly into target repositories (default: `tools/kerf/` with SHA-256 `kerf.json`; seamlessly supports legacy `tools/android-kit/kit.json` manifests).
 
 ## Mandatory Startup Protocol
 
@@ -13,9 +13,11 @@ Before making any plan, code change, or architectural recommendation in this rep
 ## Commands & Verification
 
 ```bash
-node --test test/*.test.js              # Run full zero-dependency smoke test suite (Node 18+)
-node ./bin/cli.js list                  # List all scaffoldable modules and presets
-node ./bin/cli.js --help                # Verify scaffolder CLI help
+node --test test/*.test.js                        # Run full zero-dependency test suite (Node 18+)
+node --test templates/design-kit/check.test.cjs   # Run design-kit performance gate tests
+node ./bin/cli.js list                            # List all layered modules and presets
+node ./bin/cli.js skills list                     # List upstream agent skills and packs
+node ./bin/cli.js --help                          # Verify scaffolder CLI help
 ```
 
 Run `node --test test/*.test.js` before declaring any task done.
@@ -23,11 +25,11 @@ Run `node --test test/*.test.js` before declaring any task done.
 ## Core Architecture & Safety Invariants
 
 - **Zero Runtime Dependencies**: Both the scaffolder (`bin/cli.js`, `src/*`) and all copied templates (`templates/**/*`) MUST remain zero-dependency plain Node/Bun JS (built-in `node:*` modules + global `fetch()` only).
-- **`.cjs` Templates Only**: Every file under `templates/` uses `.cjs` so copied files work identically in `"type": "module"`, `"type": "commonjs"`, and monorepo workspaces without ever modifying a target repo's root `package.json` `"type"` field.
+- **`.cjs` Templates Only**: Every JS template file under `templates/` uses `.cjs` so copied files work identically in `"type": "module"`, `"type": "commonjs"`, and monorepo workspaces without ever modifying a target repo's root `package.json` `"type"` field.
 - **No Machine-Specific Hardcoding**: Never hardcode drive letters (`E:\DevCache`, `D:\Android`) or org-specific names (`@sbkm`, `Sabkamart`) in `src/` or `templates/`. Use standard OS defaults (`~/.cache/expo-android-kit`) and env overrides (`EAK_CACHE_DIR`, `CCACHE_DIR`, `EAK_PM`).
 - **Lazy-Load `expo/config-plugins`**: Keep `require("expo/config-plugins")` inside `with*()` functions in `templates/plugin/*.cjs` so helper exports work standalone in tests and non-Expo repos.
-- **Safe Subprocess Execution**: Prefer `spawnSync(exe, argsArray)` over `shell: true` with interpolated strings; use standard global `fetch()` (HTTPS-only) for binary downloads so both Bun and Node 18+ use their native HTTP stacks.
-- **Never Clobber User Edits**: `diff` / `update` MUST preserve locally customized files unless `--force` is explicitly passed.
+- **Safe Subprocess Execution**: Prefer `spawnSync(exe, argsArray)` over `shell: true` with interpolated strings; use standard global `fetch()` (HTTPS-only) for binary/tarball downloads so both Bun and Node 18+ use their native HTTP stacks.
+- **Never Clobber User Edits**: `diff` / `update` (and `skills add` / `skills update`) MUST preserve locally customized files unless `--force` is explicitly passed.
 
 ## Skills & Agentic Workflow
 

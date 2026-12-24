@@ -9,10 +9,14 @@ const {
   detectProjectEnvironment,
   initProject,
   addModules,
+  findManifest,
   diffProject,
   updateProject,
 } = require("../src/scaffold");
+const { CATEGORY_ORDER, MODULES, PRESETS, TEMPLATES_ROOT } = require("../src/registry");
 const {
+  isKitPluginName,
+  readKitManifest,
   resolvePluginOptions,
   extractPluginOptions,
   resolveProjectConfig,
@@ -70,27 +74,30 @@ test("initProject scaffolds .cjs modules into ESM (type:module) repo and wires a
     );
 
     const res = initProject(dir);
-    assert.equal(res.targetDir, "tools/android-kit");
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/cli.cjs")));
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/app.plugin.cjs")));
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/kit.json")));
+    assert.equal(res.targetDir, "tools/kerf");
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/cli.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/app.plugin.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/kerf.json")));
 
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     assert.equal(pkg.type, "module"); // Root package.json "type" is never modified!
-    assert.equal(pkg.scripts.android, "node ./tools/android-kit/cli.cjs run");
-    assert.equal(pkg.scripts.s, "node ./tools/android-kit/cli.cjs menu");
+    assert.equal(pkg.scripts.android, "node ./tools/kerf/cli.cjs run");
+    assert.equal(pkg.scripts.s, "node ./tools/kerf/cli.cjs menu");
 
     const appJson = JSON.parse(fs.readFileSync(path.join(dir, "app.json"), "utf8"));
-    assert.ok(appJson.expo.plugins.includes("./tools/android-kit/app.plugin.cjs"));
+    assert.ok(appJson.expo.plugins.includes("./tools/kerf/app.plugin.cjs"));
 
     // Verify copied .cjs CLI executes cleanly inside a "type": "module" repo under Node!
-    const run = spawnSync(process.execPath, [path.join(dir, "tools/android-kit/cli.cjs"), "--help"], {
+    const run = spawnSync(process.execPath, [path.join(dir, "tools/kerf/cli.cjs"), "--help"], {
       cwd: dir,
       encoding: "utf8",
     });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /\bmenu\b/);
     assert.match(run.stdout, /--aab/);
+    assert.match(run.stdout, /\bdesign\b/);
+    assert.match(run.stdout, /\bprecommit\b/);
+    assert.match(run.stdout, /\bskills\b/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -102,11 +109,11 @@ test("diffProject and updateProject preserve customized files and fast-forward u
     initProject(dir, { preset: "minimal", wire: false });
 
     // Customize gradle-perf.cjs locally.
-    const gradlePerfPath = path.join(dir, "tools/android-kit/plugin/gradle-perf.cjs");
+    const gradlePerfPath = path.join(dir, "tools/kerf/plugin/gradle-perf.cjs");
     fs.appendFileSync(gradlePerfPath, "\n// user custom comment\n");
 
     // Simulate upstream update on an untouched file by altering its recorded manifest hash.
-    const manifestPath = path.join(dir, "tools/android-kit/kit.json");
+    const manifestPath = path.join(dir, "tools/kerf/kerf.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     manifest.files["lib/env.cjs"].sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
     // Simulate conflict on gradle-perf.cjs (both local & upstream changed).
@@ -115,7 +122,7 @@ test("diffProject and updateProject preserve customized files and fast-forward u
 
     // Also modify lib/env.cjs to match the fake base? No, if base != local && base != template -> conflict.
     // To test clean update-available: set baseHash = localHash of a modified file? Easier: delete lib/env.cjs -> deleted -> auto-restored.
-    fs.rmSync(path.join(dir, "tools/android-kit/lib/env.cjs"));
+    fs.rmSync(path.join(dir, "tools/kerf/lib/env.cjs"));
 
     const diff = diffProject(dir);
     const byFile = Object.fromEntries(diff.entries.map((e) => [e.file, e.status]));
@@ -125,7 +132,7 @@ test("diffProject and updateProject preserve customized files and fast-forward u
 
     // Update with --write-incoming should restore deleted lib/env.cjs and keep gradle-perf.cjs intact.
     const upd = updateProject(dir, { writeIncoming: true });
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/lib/env.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/lib/env.cjs")));
     assert.match(fs.readFileSync(gradlePerfPath, "utf8"), /user custom comment/);
     assert.ok(fs.existsSync(`${gradlePerfPath}.incoming`));
     assert.ok(upd.actions.some((a) => a.file === "plugin/gradle-perf.cjs" && a.action === "wrote-incoming"));
@@ -134,15 +141,16 @@ test("diffProject and updateProject preserve customized files and fast-forward u
   }
 });
 
-test("addModules expands dependencies cleanly", () => {
+test("addModules expands dependencies and resolves babel-lucide alias cleanly", () => {
   const dir = makeTempDir("eak-add-");
   try {
     const res = addModules(dir, ["task-runner", "babel-lucide"]);
     assert.ok(res.modules.includes("core"));
     assert.ok(res.modules.includes("task-runner"));
-    assert.ok(res.modules.includes("babel-lucide"));
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/babel.cjs")));
-    assert.ok(fs.existsSync(path.join(dir, "tools/android-kit/task-runner/tui.cjs")));
+    assert.ok(res.modules.includes("babel-unbarrel"));
+    assert.ok(!res.modules.includes("babel-lucide"));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/babel.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/task-runner/tui.cjs")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -247,20 +255,37 @@ test("buildDevClientUrl formats SDK dev-client deep links and rejects invalid sc
   assert.equal(buildDevClientUrl("myapp-dev", null), null);
 });
 
-test("scaffolder CLI --help and list work", () => {
+test("scaffolder CLI --help, list, skills list, and skills packs work", () => {
   const binPath = path.resolve(__dirname, "..", "bin", "cli.js");
   const help = spawnSync(process.execPath, [binPath, "--help"], { encoding: "utf8" });
-  assert.equal(help.status, 0);
-  assert.match(help.stdout, /expo-android-kit init/);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /kerf init/);
+  assert.match(help.stdout, /kerf skills/);
 
   const list = spawnSync(process.execPath, [binPath, "list"], { encoding: "utf8" });
-  assert.equal(list.status, 0);
+  assert.equal(list.status, 0, list.stderr);
+  for (const cat of ["[Universal]", "[Android]", "[React Native]", "[iOS]", "[Adapters]"]) {
+    assert.match(list.stdout, new RegExp(cat.replace(/[[\]]/g, "\\$&")));
+  }
   assert.match(list.stdout, /task-runner/);
   assert.match(list.stdout, /gradle-perf/);
-  assert.match(list.stdout, /size-opt/);
-  assert.match(list.stdout, /hygiene/);
-  assert.match(list.stdout, /audit/);
-  assert.match(list.stdout, /bench/);
+  assert.match(list.stdout, /page-size-16k/);
+  assert.match(list.stdout, /design-tokens/);
+  assert.match(list.stdout, /design-kit/);
+  assert.match(list.stdout, /babel-unbarrel/);
+  assert.match(list.stdout, /gradle-native/);
+  assert.match(list.stdout, /ios-cli/);
+  assert.match(list.stdout, /kerf skills list/);
+
+  const skillsList = spawnSync(process.execPath, [binPath, "skills", "list"], { encoding: "utf8" });
+  assert.equal(skillsList.status, 0, skillsList.stderr);
+  assert.match(skillsList.stdout, /Agent Skills Catalog/);
+  assert.match(skillsList.stdout, /expo-animation/);
+
+  const skillsPacks = spawnSync(process.execPath, [binPath, "skills", "packs"], { encoding: "utf8" });
+  assert.equal(skillsPacks.status, 0, skillsPacks.stderr);
+  assert.match(skillsPacks.stdout, /mobile-default/);
+  assert.match(skillsPacks.stdout, /web-default/);
 });
 
 test("size-opt plugin helpers upsert locales, excludes, compression, and proguard rules idempotently", () => {
@@ -516,7 +541,423 @@ test("detectProjectEnvironment and initProject persist preferences and wire new 
     assert.ok(pkg.scripts["android:check:strict"]);
     assert.ok(pkg.scripts["android:audit"]);
     assert.ok(pkg.scripts["android:bench"]);
+    assert.ok(pkg.scripts.precommit);
+    assert.ok(pkg.scripts["design:sync"]);
+    assert.ok(pkg.scripts["design:check"]);
+    assert.ok(pkg.scripts["design:test"]);
+    assert.ok(pkg.scripts["skills:verify"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("registry integrity: every template file belongs to exactly one module and exists", () => {
+  const owners = new Map();
+  for (const [modName, mod] of Object.entries(MODULES)) {
+    assert.ok(CATEGORY_ORDER.includes(mod.category), `Invalid category for ${modName}: ${mod.category}`);
+    for (const relFile of mod.files) {
+      const fullPath = path.join(TEMPLATES_ROOT, relFile);
+      assert.ok(fs.existsSync(fullPath), `Missing template file for ${modName}: ${relFile}`);
+      assert.ok(
+        !owners.has(relFile),
+        `Duplicate template ownership for ${relFile}: ${owners.get(relFile)} and ${modName}`,
+      );
+      owners.set(relFile, modName);
+    }
+    for (const dep of mod.dependsOn) {
+      assert.ok(MODULES[dep], `Unknown dependency ${dep} declared by ${modName}`);
+    }
+  }
+
+  function walkTemplates(dir, prefix = "") {
+    const found = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) found.push(...walkTemplates(full, rel));
+      else if (entry.isFile()) found.push(rel);
+    }
+    return found;
+  }
+
+  const allTemplateFiles = walkTemplates(TEMPLATES_ROOT).sort();
+  const unregistered = allTemplateFiles.filter((f) => !owners.has(f));
+  assert.deepEqual(unregistered, [], `Unregistered template files: ${unregistered.join(", ")}`);
+  assert.equal(owners.size, allTemplateFiles.length);
+
+  // Verify preset names resolve cleanly
+  assert.deepEqual(PRESETS.default, PRESETS["expo-mobile"]);
+  assert.deepEqual(PRESETS.native, PRESETS["native-android"]);
+});
+
+test("initProject preset web copies zero Android/Expo files and runs CLI in ESM repo", () => {
+  const dir = makeTempDir("kerf-web-");
+  try {
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name: "web-app", type: "module", scripts: { dev: "vite" } }, null, 2),
+    );
+    const res = initProject(dir, { preset: "web", preferences: { packageManager: "npm" } });
+    assert.equal(res.targetDir, "tools/kerf");
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/lib/adb.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/lib/tools.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/app.plugin.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/babel.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/metro.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/design-tokens/index.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/design-kit/PRECEDENCE.md")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/lib/precommit.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/skills/sync.cjs")));
+    assert.ok(res.wiring.designKitHint);
+    assert.equal(res.wiring.gradleNativeHint, null);
+    assert.equal(res.wiring.babelHint, null);
+    assert.equal(res.wiring.metroHint, null);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    assert.equal(pkg.scripts.precommit, "node ./tools/kerf/cli.cjs precommit");
+    assert.equal(pkg.scripts["design:sync"], "node ./tools/kerf/cli.cjs design --target css");
+    assert.equal(pkg.scripts["design:check"], "node ./tools/kerf/cli.cjs design --target css --check");
+    assert.equal(pkg.scripts["design:test"], "node --test ./tools/kerf/design-kit/check.test.cjs");
+    assert.equal(pkg.scripts["skills:verify"], "node ./tools/kerf/cli.cjs skills verify");
+    assert.equal(pkg.scripts.menu, "node ./tools/kerf/cli.cjs menu");
+    assert.equal(pkg.scripts.s, "node ./tools/kerf/cli.cjs menu");
+    assert.equal(pkg.scripts.android, undefined);
+    assert.equal(pkg.scripts["build:apk"], undefined);
+
+    const doctor = spawnSync(process.execPath, [path.join(dir, "tools/kerf/cli.cjs"), "doctor"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(doctor.status, 0, doctor.stderr);
+    assert.match(doctor.stdout, /=== kerf doctor ===/);
+    assert.doesNotMatch(doctor.stdout, /Android SDK:/);
+
+    const designHelp = spawnSync(
+      process.execPath,
+      [path.join(dir, "tools/kerf/cli.cjs"), "design", "--help"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(designHelp.status, 0, designHelp.stderr);
+    assert.match(designHelp.stdout, /--target/);
+
+    const missingAndroid = spawnSync(
+      process.execPath,
+      [path.join(dir, "tools/kerf/cli.cjs"), "wifi"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.notEqual(missingAndroid.status, 0);
+    assert.match(missingAndroid.stderr, /npx kerf add android-cli/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("initProject preset native-android omits Expo/Babel/Metro and does not touch app.json", () => {
+  const dir = makeTempDir("kerf-native-");
+  try {
+    const appJsonContent = JSON.stringify({ expo: { name: "KeepMe", plugins: [] } }, null, 2);
+    fs.writeFileSync(path.join(dir, "app.json"), appJsonContent);
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "native-app" }, null, 2));
+
+    const res = initProject(dir, { preset: "native-android", preferences: { packageManager: "npm" } });
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/adapter/gradle-native.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "tools/kerf/plugin/page-size-16k.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/app.plugin.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/babel.cjs")));
+    assert.ok(!fs.existsSync(path.join(dir, "tools/kerf/metro.cjs")));
+    assert.equal(res.wiring.appJson.wired, false);
+    assert.ok(res.wiring.gradleNativeHint);
+    assert.equal(fs.readFileSync(path.join(dir, "app.json"), "utf8"), appJsonContent);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    assert.equal(pkg.scripts["android:patch"], "node ./tools/kerf/cli.cjs gradle-patch");
+    assert.equal(pkg.scripts["android:doctor"], "node ./tools/kerf/cli.cjs doctor");
+    assert.equal(pkg.scripts["design:sync"], undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("initProject preset expo-mobile wires app.plugin.cjs with 16KB plugin and all new modules", () => {
+  const dir = makeTempDir("kerf-expo-");
+  try {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "expo-app" }, null, 2));
+    fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify({ expo: { name: "ExpoApp" } }, null, 2));
+
+    const res = initProject(dir, { preset: "expo-mobile" });
+    for (const rel of [
+      "plugin/page-size-16k.cjs",
+      "design-kit/PRECEDENCE.md",
+      "design-tokens/index.cjs",
+      "lib/precommit.cjs",
+      "skills/sync.cjs",
+      "app.plugin.cjs",
+    ]) {
+      assert.ok(fs.existsSync(path.join(dir, "tools/kerf", rel)), `Missing ${rel}`);
+    }
+    assert.equal(res.wiring.appJson.wired, true);
+    assert.ok(res.wiring.designKitHint);
+
+    const appPlugin = require(path.join(dir, "tools/kerf/app.plugin.cjs"));
+    assert.equal(typeof appPlugin, "function");
+    assert.equal(appPlugin.withKerf, appPlugin);
+    assert.equal(appPlugin.withExpoAndroidKit, appPlugin);
+
+    // Verify all 6 plugins match app.plugin.cjs's contract and withKerf composes all 6
+    const expectedPlugins = [
+      ["./plugin/gradle-perf.cjs", "withGradlePerf"],
+      ["./plugin/cmake-cache.cjs", "withCmakeCache"],
+      ["./plugin/page-size-16k.cjs", "withAndroid16KbPageSize"],
+      ["./plugin/product-flavors.cjs", "withProductFlavors"],
+      ["./plugin/shared-keystore.cjs", "withSharedKeystore"],
+      ["./plugin/size-opt.cjs", "withSizeOptimization"],
+    ];
+    for (const [relPath, exportName] of expectedPlugins) {
+      const mod = require(path.join(dir, "tools/kerf", relPath));
+      assert.equal(typeof mod[exportName], "function", `${relPath} missing named export ${exportName}`);
+    }
+
+    const Module = require("node:module");
+    const origLoad = Module._load;
+    const modCalls = [];
+    const fakeConfigPlugins = {
+      withGradleProperties(cfg, fn) {
+        modCalls.push("withGradleProperties");
+        return fn({ ...cfg, modResults: [] });
+      },
+      withAppBuildGradle(cfg, fn) {
+        modCalls.push("withAppBuildGradle");
+        return fn({
+          ...cfg,
+          modResults: {
+            language: "groovy",
+            contents: 'android {\n  defaultConfig {\n    versionName "1.0.0"\n  }\n}\n',
+          },
+        });
+      },
+      withProjectBuildGradle(cfg, fn) {
+        modCalls.push("withProjectBuildGradle");
+        return fn({ ...cfg, modResults: { language: "groovy", contents: "allprojects {}\n" } });
+      },
+      withAndroidManifest(cfg, fn) {
+        modCalls.push("withAndroidManifest");
+        return fn({ ...cfg, modResults: { manifest: { application: [{}] } } });
+      },
+      withDangerousMod(cfg, [platform]) {
+        modCalls.push(`withDangerousMod:${platform}`);
+        return cfg;
+      },
+    };
+    const capturedAppGradle = [];
+    const capturedProjectGradle = [];
+    fakeConfigPlugins.withAppBuildGradle = (cfg, fn) => {
+      modCalls.push("withAppBuildGradle");
+      const out = fn({
+        ...cfg,
+        modResults: {
+          language: "groovy",
+          contents: 'android {\n  defaultConfig {\n    versionName "1.0.0"\n  }\n}\n',
+        },
+      });
+      capturedAppGradle.push(out.modResults.contents);
+      return out;
+    };
+    fakeConfigPlugins.withProjectBuildGradle = (cfg, fn) => {
+      modCalls.push("withProjectBuildGradle");
+      const out = fn({
+        ...cfg,
+        modResults: { language: "groovy", contents: "allprojects {}\n" },
+      });
+      capturedProjectGradle.push(out.modResults.contents);
+      return out;
+    };
+
+    try {
+      Module._load = function (request, parent, isMain) {
+        if (request === "expo/config-plugins") return fakeConfigPlugins;
+        return origLoad.apply(this, arguments);
+      };
+      const outCfg = appPlugin(
+        { name: "ExpoApp", slug: "expo-app" },
+        { sharedDebugKeystore: "keys/debug.keystore" },
+      );
+      assert.ok(outCfg);
+    } finally {
+      Module._load = origLoad;
+    }
+
+    // All 6 plugins registered their modifiers:
+    // gradle-perf (1 props, 1 app), cmake-cache (1 proj, 1 app), page-size-16k (1 proj, 1 app),
+    // product-flavors (1 app, 1 manifest), shared-keystore (1 dangerous), size-opt (1 props, 1 app, 1 dangerous)
+    assert.equal(modCalls.filter((c) => c === "withGradleProperties").length, 2);
+    assert.equal(modCalls.filter((c) => c === "withProjectBuildGradle").length, 2);
+    assert.equal(modCalls.filter((c) => c === "withAppBuildGradle").length, 5);
+    assert.equal(modCalls.filter((c) => c === "withAndroidManifest").length, 1);
+    assert.equal(modCalls.filter((c) => c === "withDangerousMod:android").length, 2);
+    assert.ok(
+      capturedProjectGradle.some((c) => c.includes("@kerf-16kb-page-size-start")),
+      "page-size-16k.cjs project Gradle patch must be invoked by withKerf",
+    );
+    assert.ok(
+      capturedAppGradle.some((c) => c.includes("@kerf-app-16kb-page-size-start")),
+      "page-size-16k.cjs app Gradle patch must be invoked by withKerf",
+    );
+
+    // Ensure config helpers accept both kerf and expo-android-kit plugin names
+    assert.equal(isKitPluginName("kerf"), true);
+    assert.equal(isKitPluginName("expo-android-kit"), true);
+    assert.equal(isKitPluginName("./tools/kerf/app.plugin.cjs"), true);
+    assert.ok(readKitManifest(path.join(dir, "tools/kerf")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy tools/android-kit/kit.json repo is discovered, diffed, updated, and extended without duplicate manifest", () => {
+  const dir = makeTempDir("kerf-legacy-");
+  try {
+    const legacyDir = path.join(dir, "tools/android-kit");
+    fs.mkdirSync(path.join(legacyDir, "lib"), { recursive: true });
+    const envTemplate = path.join(TEMPLATES_ROOT, "lib/env.cjs");
+    fs.copyFileSync(envTemplate, path.join(legacyDir, "lib/env.cjs"));
+    const legacyManifestPath = path.join(legacyDir, "kit.json");
+    fs.writeFileSync(
+      legacyManifestPath,
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          kitVersion: "0.2.0",
+          dir: "tools/android-kit",
+          modules: ["core"],
+          preferences: { packageManager: "npm", openOutput: true, hygiene: { validator: "any", enforceExpoImage: false } },
+          files: {
+            "lib/env.cjs": { sha256: "0000000000000000000000000000000000000000000000000000000000000000", module: "core" },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const found = findManifest(dir);
+    assert.ok(found);
+    assert.equal(path.resolve(found.manifestPath), path.resolve(legacyManifestPath));
+    assert.ok(readKitManifest(legacyDir));
+
+    const diff = diffProject(dir);
+    assert.equal(diff.targetDir, "tools/android-kit");
+    assert.equal(diff.entries[0].status, "up-to-date");
+
+    const upd = updateProject(dir);
+    assert.equal(path.resolve(upd.manifestPath), path.resolve(legacyManifestPath));
+    assert.ok(!fs.existsSync(path.join(legacyDir, "kerf.json")));
+
+    const added = addModules(dir, ["babel-lucide"]);
+    assert.equal(added.targetDir, "tools/android-kit");
+    assert.ok(added.modules.includes("babel-unbarrel"));
+    assert.ok(fs.existsSync(path.join(legacyDir, "babel.cjs")));
+    assert.ok(!fs.existsSync(path.join(legacyDir, "kerf.json")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("detectProjectEnvironment detects web, electron, tauri, pwa, expo-mobile, native-android, and unknown surfaces", () => {
+  const cases = [
+    {
+      label: "tanstack-react-start",
+      setup(d) {
+        fs.writeFileSync(
+          path.join(d, "package.json"),
+          JSON.stringify({ dependencies: { "@tanstack/react-start": "^1.0.0" }, devDependencies: { vite: "^6.0.0" } }),
+        );
+      },
+      expected: { detectedSurface: "web", detectedFramework: "@tanstack/react-start", recommendedPreset: "web" },
+    },
+    {
+      label: "electron",
+      setup(d) {
+        fs.writeFileSync(
+          path.join(d, "package.json"),
+          JSON.stringify({ devDependencies: { electron: "^35.0.0", vite: "^6.0.0" } }),
+        );
+      },
+      expected: { detectedSurface: "web", detectedFramework: "electron", recommendedPreset: "web" },
+    },
+    {
+      label: "tauri-api",
+      setup(d) {
+        fs.writeFileSync(
+          path.join(d, "package.json"),
+          JSON.stringify({ dependencies: { "@tauri-apps/api": "^2.0.0" }, devDependencies: { vite: "^6.0.0" } }),
+        );
+      },
+      expected: { detectedSurface: "web", detectedFramework: "@tauri-apps/api", recommendedPreset: "web" },
+    },
+    {
+      label: "pwa-manifest",
+      setup(d) {
+        fs.mkdirSync(path.join(d, "public"), { recursive: true });
+        fs.writeFileSync(path.join(d, "public", "manifest.webmanifest"), JSON.stringify({ name: "My PWA" }));
+      },
+      expected: { detectedSurface: "web", detectedFramework: "pwa", recommendedPreset: "web" },
+    },
+    {
+      label: "expo",
+      setup(d) {
+        fs.writeFileSync(
+          path.join(d, "package.json"),
+          JSON.stringify({ dependencies: { expo: "^53.0.0", "react-native": "0.79.0" } }),
+        );
+        fs.mkdirSync(path.join(d, "android"), { recursive: true });
+        fs.writeFileSync(path.join(d, "android", "build.gradle.kts"), "");
+      },
+      expected: { detectedSurface: "expo-mobile", detectedFramework: "expo", recommendedPreset: "expo-mobile" },
+    },
+    {
+      label: "native-android-kts",
+      setup(d) {
+        fs.mkdirSync(path.join(d, "android"), { recursive: true });
+        fs.writeFileSync(path.join(d, "android", "build.gradle.kts"), "plugins {}");
+      },
+      expected: { detectedSurface: "native-android", detectedFramework: "gradle-kts", recommendedPreset: "native-android" },
+    },
+    {
+      label: "unknown",
+      setup() {},
+      expected: { detectedSurface: "unknown", detectedFramework: "none", recommendedPreset: "minimal" },
+    },
+  ];
+
+  for (const tc of cases) {
+    const dir = makeTempDir(`kerf-surface-${tc.label}-`);
+    try {
+      tc.setup(dir);
+      const env = detectProjectEnvironment(dir);
+      assert.equal(env.detectedSurface, tc.expected.detectedSurface, `${tc.label}: detectedSurface`);
+      assert.equal(env.detectedFramework, tc.expected.detectedFramework, `${tc.label}: detectedFramework`);
+      assert.equal(env.recommendedPreset, tc.expected.recommendedPreset, `${tc.label}: recommendedPreset`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Verify --surface flag works as CLI alias for preset
+  const webDir = makeTempDir("kerf-surface-cli-");
+  try {
+    fs.writeFileSync(path.join(webDir, "package.json"), JSON.stringify({ name: "cli-web", type: "module" }));
+    const binPath = path.resolve(__dirname, "..", "bin", "cli.js");
+    const run = spawnSync(process.execPath, [binPath, "init", "--surface", "web", "--yes"], {
+      cwd: webDir,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/craft-toolbox.md")));
+    assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/web-inspiration.md")));
+    assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/web-motion-stack.md")));
+    assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/media-3d-stack.md")));
+    assert.ok(!fs.existsSync(path.join(webDir, "tools/kerf/lib/adb.cjs")));
+  } finally {
+    fs.rmSync(webDir, { recursive: true, force: true });
   }
 });

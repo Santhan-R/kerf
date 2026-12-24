@@ -1,13 +1,19 @@
 /**
  * src/scaffold.js
  *
- * Shadcn-style scaffolder & updater engine for expo-android-kit:
+ * Shadcn-style scaffolder & updater engine for kerf:
  *   detectProjectEnvironment | initProject | addModules | diffProject | updateProject
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { TEMPLATES_ROOT, MODULES, PRESETS, expandModules } = require("./registry");
+const {
+  TEMPLATES_ROOT,
+  MODULES,
+  MODULE_ALIASES,
+  PRESETS,
+  expandModules,
+} = require("./registry");
 const { hashFile, summarizeLineDiff } = require("./hash");
 const {
   SUPPORTED_PMS,
@@ -16,32 +22,45 @@ const {
 } = require("../templates/lib/pm.cjs");
 const pkg = require("../package.json");
 
-const DEFAULT_TARGET_DIR = "tools/android-kit";
-const MANIFEST_FILENAME = "kit.json";
+const DEFAULT_TARGET_DIR = "tools/kerf";
+const MANIFEST_FILENAME = "kerf.json";
+const LEGACY_MANIFEST_FILENAME = "kit.json";
+const CANDIDATE_DIRS = [
+  DEFAULT_TARGET_DIR,
+  "tools/android-kit",
+  "scripts/kerf",
+  "scripts/android-kit",
+  ".kerf",
+  ".android-kit",
+];
 const SUPPORTED_VALIDATORS = new Set(["any", "zod/mini", "valibot"]);
 
 function toPosix(p) {
   return String(p).replace(/\\/g, "/");
 }
 
-function getManifestPath(projectRoot, targetDir) {
-  return path.join(projectRoot, targetDir, MANIFEST_FILENAME);
+function getManifestPath(projectRoot, targetDir, filename = MANIFEST_FILENAME) {
+  return path.join(projectRoot, targetDir, filename);
+}
+
+function tryReadManifestInDir(projectRoot, dir) {
+  for (const filename of [MANIFEST_FILENAME, LEGACY_MANIFEST_FILENAME]) {
+    const p = getManifestPath(projectRoot, dir, filename);
+    if (fs.existsSync(p)) {
+      return { manifestPath: p, manifest: JSON.parse(fs.readFileSync(p, "utf8")) };
+    }
+  }
+  return null;
 }
 
 function findManifest(projectRoot, explicitDir = null) {
   if (explicitDir) {
-    const p = getManifestPath(projectRoot, explicitDir);
-    if (fs.existsSync(p)) {
-      return { manifestPath: p, manifest: JSON.parse(fs.readFileSync(p, "utf8")) };
-    }
-    return null;
+    return tryReadManifestInDir(projectRoot, explicitDir);
   }
 
-  for (const candidate of [DEFAULT_TARGET_DIR, "scripts/android-kit", ".android-kit"]) {
-    const p = getManifestPath(projectRoot, candidate);
-    if (fs.existsSync(p)) {
-      return { manifestPath: p, manifest: JSON.parse(fs.readFileSync(p, "utf8")) };
-    }
+  for (const candidate of CANDIDATE_DIRS) {
+    const found = tryReadManifestInDir(projectRoot, candidate);
+    if (found) return found;
   }
   return null;
 }
@@ -81,6 +100,107 @@ function hasSrcImportPattern(srcDir, regex) {
   return false;
 }
 
+function detectSurfaceAndFramework(projectRoot, deps) {
+  // 1. Expo / React Native (checked first since Expo/RN apps often contain android/build.gradle)
+  let appJsonHasExpo = false;
+  const appJsonPath = path.join(projectRoot, "app.json");
+  if (fs.existsSync(appJsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(appJsonPath, "utf8"));
+      appJsonHasExpo = Boolean(parsed && parsed.expo);
+    } catch {
+      appJsonHasExpo = false;
+    }
+  }
+
+  if (deps.expo || appJsonHasExpo) {
+    return {
+      detectedSurface: "expo-mobile",
+      detectedFramework: "expo",
+      recommendedPreset: "expo-mobile",
+    };
+  }
+  if (deps["react-native"]) {
+    return {
+      detectedSurface: "expo-mobile",
+      detectedFramework: "react-native",
+      recommendedPreset: "expo-mobile",
+    };
+  }
+
+  // 2. Web / Desktop WebView / PWA (ordered most-specific first before generic `vite`)
+  const webFrameworkChecks = [
+    "@tanstack/react-start",
+    "@tanstack/start",
+    "electron",
+    "@tauri-apps/api",
+    "@tauri-apps/cli",
+    "@capacitor/core",
+    "next",
+    "astro",
+    "@sveltejs/kit",
+    "nuxt",
+    "remix",
+    "@react-router/dev",
+    "solid-start",
+    "svelte",
+    "vite",
+  ];
+  for (const pkgName of webFrameworkChecks) {
+    if (deps[pkgName]) {
+      return {
+        detectedSurface: "web",
+        detectedFramework: pkgName,
+        recommendedPreset: "web",
+      };
+    }
+  }
+
+  if (
+    fs.existsSync(path.join(projectRoot, "public", "manifest.webmanifest")) ||
+    fs.existsSync(path.join(projectRoot, "manifest.webmanifest"))
+  ) {
+    return {
+      detectedSurface: "web",
+      detectedFramework: "pwa",
+      recommendedPreset: "web",
+    };
+  }
+
+  // 3. Pure native Android / Kotlin / Gradle (without Expo / RN)
+  const ktsMarkers = [
+    path.join(projectRoot, "android", "build.gradle.kts"),
+    path.join(projectRoot, "android", "settings.gradle.kts"),
+    path.join(projectRoot, "settings.gradle.kts"),
+  ];
+  if (ktsMarkers.some((p) => fs.existsSync(p))) {
+    return {
+      detectedSurface: "native-android",
+      detectedFramework: "gradle-kts",
+      recommendedPreset: "native-android",
+    };
+  }
+
+  const gradleMarkers = [
+    path.join(projectRoot, "android", "build.gradle"),
+    path.join(projectRoot, "android", "settings.gradle"),
+    path.join(projectRoot, "settings.gradle"),
+  ];
+  if (gradleMarkers.some((p) => fs.existsSync(p))) {
+    return {
+      detectedSurface: "native-android",
+      detectedFramework: "gradle",
+      recommendedPreset: "native-android",
+    };
+  }
+
+  return {
+    detectedSurface: "unknown",
+    detectedFramework: "none",
+    recommendedPreset: "minimal",
+  };
+}
+
 function detectProjectEnvironment(projectRoot = process.cwd()) {
   const pm = detectPackageManager(projectRoot);
   const pkgPath = path.join(projectRoot, "package.json");
@@ -93,6 +213,8 @@ function detectProjectEnvironment(projectRoot = process.cwd()) {
       deps = {};
     }
   }
+
+  const surface = detectSurfaceAndFramework(projectRoot, deps);
 
   const hasValibot = Boolean(deps.valibot);
   const hasZod = Boolean(deps.zod);
@@ -122,6 +244,9 @@ function detectProjectEnvironment(projectRoot = process.cwd()) {
     recommendedValidatorPolicy,
     hasExpoImage,
     hasGoogleFonts,
+    detectedSurface: surface.detectedSurface,
+    detectedFramework: surface.detectedFramework,
+    recommendedPreset: surface.recommendedPreset,
   };
 }
 
@@ -194,11 +319,16 @@ function wireAppJson(projectRoot, targetDir) {
     const pluginRel = `./${toPosix(path.join(targetDir, "app.plugin.cjs"))}`;
     const alreadyPresent = expo.plugins.some((entry) => {
       const name = Array.isArray(entry) ? entry[0] : entry;
+      if (typeof name !== "string") return false;
+      const normalized = name.replace(/\\/g, "/");
       return (
-        typeof name === "string" &&
-        (name === pluginRel ||
-          name === "expo-android-kit" ||
-          name.endsWith("/app.plugin.cjs"))
+        normalized === pluginRel ||
+        normalized === "kerf" ||
+        normalized.endsWith("/kerf") ||
+        normalized === "expo-android-kit" ||
+        normalized.endsWith("/expo-android-kit") ||
+        normalized.endsWith("/app.plugin.cjs") ||
+        normalized.endsWith("/app.plugin.js")
       );
     });
 
@@ -236,17 +366,17 @@ function wirePackageJsonScripts(
   const cliRel = `./${toPosix(path.join(targetDir, "cli.cjs"))}`;
   const invoke = `${runtime} ${cliRel}`;
 
-  const desired = {
-    android: `${invoke} run`,
-    "android:usb": `${invoke} run --usb`,
-    "android:wifi": `${invoke} wifi`,
-    "android:doctor": `${invoke} doctor`,
-    "android:open": `${invoke} open`,
-    "build:apk": `${invoke} apk`,
-    "build:dev-apk": `${invoke} dev-apk`,
-    "clean:native": `${invoke} clean`,
-  };
-
+  const desired = {};
+  if (modules.includes("android-cli")) {
+    desired.android = `${invoke} run`;
+    desired["android:usb"] = `${invoke} run --usb`;
+    desired["android:wifi"] = `${invoke} wifi`;
+    desired["android:doctor"] = `${invoke} doctor`;
+    desired["android:open"] = `${invoke} open`;
+    desired["build:apk"] = `${invoke} apk`;
+    desired["build:dev-apk"] = `${invoke} dev-apk`;
+    desired["clean:native"] = `${invoke} clean`;
+  }
   if (modules.includes("hygiene")) {
     desired["android:check"] = `${invoke} check`;
     desired["android:check:strict"] = `${invoke} check --strict`;
@@ -256,6 +386,29 @@ function wirePackageJsonScripts(
   }
   if (modules.includes("bench")) {
     desired["android:bench"] = `${invoke} bench`;
+  }
+  if (modules.includes("precommit")) {
+    desired.precommit = `${invoke} precommit`;
+  }
+  if (modules.includes("design-tokens")) {
+    const isWebOnly = !modules.includes("expo-plugin") && !modules.includes("android-cli");
+    desired["design:sync"] = isWebOnly ? `${invoke} design --target css` : `${invoke} design`;
+    desired["design:check"] = isWebOnly
+      ? `${invoke} design --target css --check`
+      : `${invoke} design --check`;
+  }
+  if (modules.includes("design-kit")) {
+    const checkTestRel = `./${toPosix(path.join(targetDir, "design-kit/check.test.cjs"))}`;
+    desired["design:test"] = `node --test ${checkTestRel}`;
+  }
+  if (modules.includes("gradle-native")) {
+    desired["android:patch"] = `${invoke} gradle-patch`;
+  }
+  if (modules.includes("ios-cli")) {
+    desired["ios:doctor"] = `${invoke} ios doctor`;
+  }
+  if (modules.includes("skills")) {
+    desired["skills:verify"] = `${invoke} skills verify`;
   }
   if (modules.includes("task-runner")) {
     desired.s = `${invoke} menu`;
@@ -325,22 +478,34 @@ function initProject(
 
   manifest.kitVersion = pkg.version;
   manifest.dir = targetDir;
-  const manifestPath = getManifestPath(projectRoot, targetDir);
+  const manifestPath = existing?.manifestPath || getManifestPath(projectRoot, targetDir);
   writeManifest(manifestPath, manifest);
 
   const wiring = {
-    appJson: wire && expanded.includes("core") ? wireAppJson(projectRoot, targetDir) : { wired: false },
+    appJson:
+      wire && expanded.includes("expo-plugin")
+        ? wireAppJson(projectRoot, targetDir)
+        : { wired: false },
     packageJson: wire
       ? wirePackageJsonScripts(projectRoot, targetDir, expanded, {
           overwriteScripts,
           packageManager: resolvedPrefs.packageManager,
         })
       : { wired: false, added: [] },
-    babelHint: expanded.includes("babel-lucide")
+    babelHint: expanded.includes("babel-unbarrel")
       ? `./${toPosix(path.join(targetDir, "babel.cjs"))}`
       : null,
     metroHint: expanded.includes("metro-perf")
       ? `./${toPosix(path.join(targetDir, "metro.cjs"))}`
+      : null,
+    designKitHint: expanded.includes("design-kit")
+      ? {
+          precedence: `./${toPosix(path.join(targetDir, "design-kit/PRECEDENCE.md"))}`,
+          workflow: `./${toPosix(path.join(targetDir, "design-kit/WORKFLOW.md"))}`,
+        }
+      : null,
+    gradleNativeHint: expanded.includes("gradle-native")
+      ? `./${toPosix(path.join(targetDir, "adapter/gradle-native.cjs"))}`
       : null,
   };
 
@@ -373,7 +538,7 @@ function diffProject(projectRoot = process.cwd(), { dir = null, modules = null }
   const found = findManifest(projectRoot, dir);
   if (!found) {
     throw new Error(
-      `No ${MANIFEST_FILENAME} found in ${projectRoot}. Run \`expo-android-kit init\` first.`,
+      `No ${MANIFEST_FILENAME} (or legacy ${LEGACY_MANIFEST_FILENAME}) found in ${projectRoot}. Run \`kerf init\` first.`,
     );
   }
 
@@ -383,7 +548,10 @@ function diffProject(projectRoot = process.cwd(), { dir = null, modules = null }
 
   const entries = [];
   for (const [relFile, meta] of Object.entries(manifest.files || {})) {
-    if (filterModules && !filterModules.has(meta.module)) continue;
+    const normalizedModule = MODULE_ALIASES[meta.module] || meta.module;
+    if (filterModules && !filterModules.has(meta.module) && !filterModules.has(normalizedModule)) {
+      continue;
+    }
 
     const localPath = path.join(projectRoot, targetDir, relFile);
     const templatePath = path.join(TEMPLATES_ROOT, relFile);
@@ -491,6 +659,7 @@ function updateProject(
 module.exports = {
   DEFAULT_TARGET_DIR,
   MANIFEST_FILENAME,
+  LEGACY_MANIFEST_FILENAME,
   SUPPORTED_VALIDATORS,
   detectProjectEnvironment,
   findManifest,

@@ -2,12 +2,12 @@
 /**
  * bin/cli.js
  *
- * Shadcn-style scaffolder & updater CLI for expo-android-kit:
- *   expo-android-kit init | add | list | diff | update
+ * Shadcn-style scaffolder & updater CLI for kerf:
+ *   kerf init | add | list | diff | update | skills
  */
 
 const readline = require("node:readline/promises");
-const { MODULES, PRESETS } = require("../src/registry");
+const { CATEGORY_ORDER, MODULES, PRESETS } = require("../src/registry");
 const {
   DEFAULT_TARGET_DIR,
   detectProjectEnvironment,
@@ -16,7 +16,23 @@ const {
   diffProject,
   updateProject,
 } = require("../src/scaffold");
+const {
+  DEFAULT_SKILLS_DIR,
+  SKILL_CATALOG,
+  SKILL_PACKS,
+  installSkills,
+  updateSkills,
+  checkSkillsStatus,
+} = require("../src/skills");
 const pkg = require("../package.json");
+
+const CATEGORY_LABELS = {
+  universal: "Universal",
+  android: "Android",
+  rn: "React Native",
+  ios: "iOS",
+  adapter: "Adapters",
+};
 
 function parseArgs(rawArgs) {
   const flags = new Set();
@@ -33,6 +49,10 @@ function parseArgs(rawArgs) {
       values.preset = rawArgs[++i];
     } else if (arg.startsWith("--preset=")) {
       values.preset = arg.slice(9);
+    } else if (arg === "--surface") {
+      values.surface = rawArgs[++i];
+    } else if (arg.startsWith("--surface=")) {
+      values.surface = arg.slice(10);
     } else if (arg === "--pm") {
       values.pm = rawArgs[++i];
     } else if (arg.startsWith("--pm=")) {
@@ -41,6 +61,14 @@ function parseArgs(rawArgs) {
       values.validator = rawArgs[++i];
     } else if (arg.startsWith("--validator=")) {
       values.validator = arg.slice(12);
+    } else if (arg === "--skills") {
+      values.skills = rawArgs[++i];
+    } else if (arg.startsWith("--skills=")) {
+      values.skills = arg.slice(9);
+    } else if (arg === "--skills-dir") {
+      values.skillsDir = rawArgs[++i];
+    } else if (arg.startsWith("--skills-dir=")) {
+      values.skillsDir = arg.slice(13);
     } else if (arg === "-y" || arg === "--yes") {
       flags.add("--yes");
     } else if (arg.startsWith("--")) {
@@ -55,18 +83,22 @@ function parseArgs(rawArgs) {
 
 function printHelp() {
   console.log(`
-expo-android-kit v${pkg.version} — shadcn-style Expo & Android build kit
+kerf v${pkg.version} — shadcn-style engineering & design kit
 
 Usage:
-  expo-android-kit init [options]           Scaffold modules into your repo (default: ${DEFAULT_TARGET_DIR})
-  expo-android-kit add <module...>          Copy specific modules into your repo
-  expo-android-kit list                     List available modules and presets
-  expo-android-kit diff [--dir <path>]      Compare repo-owned files against upstream templates
-  expo-android-kit update [module...]       Safely update untouched files while preserving customizations
+  kerf init [options]                Scaffold modules into your repo (default: ${DEFAULT_TARGET_DIR})
+  kerf add <module...>               Copy specific modules into your repo
+  kerf list                          List available modules and presets
+  kerf diff [--dir <path>]           Compare repo-owned files against upstream templates
+  kerf update [module...]            Safely update untouched files while preserving customizations
+  kerf skills <subcommand> [args]    Manage upstream agent skills (list | packs | add | update | status)
 
 Options:
   --dir <path>              Target directory in your repo (default: ${DEFAULT_TARGET_DIR})
   --preset <name>           Preset for init: ${Object.keys(PRESETS).join(" | ")} (default: default)
+  --surface <name>          Alias for target surface preset: expo-mobile | native-android | web | minimal
+  --skills <pack-or-csv>    Install upstream agent skills during init (e.g. mobile-default, taste,expo-animation, none)
+  --skills-dir <path>       Target directory for agent skills (default: ${DEFAULT_SKILLS_DIR})
   -y, --yes                 Skip interactive prompts and accept auto-detected defaults
   --pm <bun|pnpm|yarn|npm>  Override detected package manager during init
   --validator <policy>      Validator hygiene policy: any | zod/mini | valibot
@@ -74,27 +106,184 @@ Options:
   --no-enforce-expo-image   Allow react-native <Image> imports even when expo-image is installed
   --no-wire                 Do not modify app.json or package.json during init
   --overwrite-scripts       Overwrite existing package.json scripts during init
-  --force                   Overwrite locally customized files during init/add/update
+  --force                   Overwrite locally customized files during init/add/update/skills
   --write-incoming          On update conflicts, write <file>.incoming for manual merge
-  --dry-run                 Preview update actions without writing files
+  --dry-run                 Preview update or skills actions without writing files
 `);
 }
 
 function cmdList() {
-  console.log(`\nexpo-android-kit v${pkg.version} — Modules:\n`);
-  for (const mod of Object.values(MODULES)) {
-    const deps = mod.dependsOn.length > 0 ? ` (requires: ${mod.dependsOn.join(", ")})` : "";
-    console.log(`  ${mod.name.padEnd(18)} ${mod.description}${deps}`);
+  console.log(`\nkerf v${pkg.version} — Modules:\n`);
+  for (const category of CATEGORY_ORDER) {
+    const mods = Object.values(MODULES).filter((m) => m.category === category);
+    if (mods.length === 0) continue;
+    console.log(`  [${CATEGORY_LABELS[category] || category}]`);
+    for (const mod of mods) {
+      const deps = mod.dependsOn.length > 0 ? ` (requires: ${mod.dependsOn.join(", ")})` : "";
+      console.log(`    ${mod.name.padEnd(18)} ${mod.description}${deps}`);
+    }
+    console.log("");
   }
-  console.log("\nPresets:\n");
+
+  console.log("Presets:\n");
   for (const [name, list] of Object.entries(PRESETS)) {
     console.log(`  ${name.padEnd(18)} ${list.join(", ")}`);
+  }
+  console.log("\nUpstream agent skills: run `kerf skills list` or `kerf skills packs`.\n");
+}
+
+function cmdSkillsList(parsed) {
+  const projectRoot = process.cwd();
+  const status = checkSkillsStatus(projectRoot, {
+    skillsDir: parsed.values.skillsDir || undefined,
+  });
+  const byId = new Map(status.skills.map((s) => [s.id, s]));
+
+  console.log(`\nkerf v${pkg.version} — Agent Skills Catalog:\n`);
+  for (const skill of Object.values(SKILL_CATALOG)) {
+    const lockEntry = byId.get(skill.id);
+    const state = lockEntry ? `[${lockEntry.status}]`.padEnd(11) : "".padEnd(11);
+    console.log(`  ${skill.id.padEnd(28)} ${state} ${skill.repo} — ${skill.description}`);
+  }
+
+  console.log("\nPacks:\n");
+  for (const [pack, list] of Object.entries(SKILL_PACKS)) {
+    console.log(`  ${pack.padEnd(18)} ${list.join(", ")}`);
+  }
+
+  if (status.exists) {
+    console.log(`\nLockfile: ${status.lockPath} (${status.skills.length} installed, dir: ${status.skillsDir})\n`);
+  } else {
+    console.log(`\nNo skills-lock.json found yet. Install with: kerf skills add mobile-default\n`);
+  }
+}
+
+function cmdSkillsPacks() {
+  console.log(`\nkerf v${pkg.version} — Skill Packs:\n`);
+  for (const [pack, list] of Object.entries(SKILL_PACKS)) {
+    console.log(`  ${pack.padEnd(18)} ${list.join(", ")}`);
   }
   console.log("");
 }
 
+async function cmdSkillsAdd(parsed) {
+  const items = parsed.positionals.slice(2);
+  if (items.length === 0) {
+    throw new Error(
+      `Specify at least one pack or skill to add. Run \`kerf skills list\` or \`kerf skills packs\`.`,
+    );
+  }
+  const res = await installSkills(process.cwd(), items, {
+    skillsDir: parsed.values.skillsDir || undefined,
+    force: parsed.flags.has("--force"),
+    dryRun: parsed.flags.has("--dry-run"),
+  });
+  console.log(`\n[kerf] Skills (${res.skillsDir}):`);
+  for (const item of res.results) {
+    const suffix = item.message ? ` — ${item.message}` : "";
+    console.log(
+      `  ${item.status.padEnd(18)} ${item.folder} (${item.repo}@${item.ref}, ${item.fileCount} files)${suffix}`,
+    );
+  }
+  console.log("");
+}
+
+async function cmdSkillsUpdate(parsed) {
+  const items = parsed.positionals.slice(2);
+  const res = await updateSkills(process.cwd(), items.length > 0 ? items : null, {
+    skillsDir: parsed.values.skillsDir || undefined,
+    force: parsed.flags.has("--force"),
+    dryRun: parsed.flags.has("--dry-run"),
+  });
+  if (res.results.length === 0) {
+    console.log("\n[kerf] No installed skills found in skills-lock.json.\n");
+    return;
+  }
+  console.log(`\n[kerf] Skills update (${res.skillsDir}):`);
+  for (const item of res.results) {
+    const suffix = item.message ? ` — ${item.message}` : "";
+    console.log(
+      `  ${item.status.padEnd(18)} ${item.folder} (${item.repo}@${item.ref}, ${item.fileCount} files)${suffix}`,
+    );
+  }
+  console.log("");
+}
+
+function cmdSkillsStatus(parsed) {
+  const status = checkSkillsStatus(process.cwd(), {
+    skillsDir: parsed.values.skillsDir || undefined,
+  });
+  if (!status.exists) {
+    console.log(`\n[kerf] No skills-lock.json found at ${status.lockPath}\n`);
+    return;
+  }
+  console.log(`\n[kerf] Skills status (${status.skillsDir}):`);
+  for (const skill of status.skills) {
+    console.log(`  ${skill.status.toUpperCase().padEnd(10)} ${skill.folder} (${skill.repo}@${skill.ref})`);
+  }
+  console.log("");
+  if (!status.ok) {
+    process.exitCode = 1;
+  }
+}
+
+async function cmdSkills(parsed) {
+  const sub = parsed.positionals[1];
+  switch (sub) {
+    case undefined:
+    case "list":
+      cmdSkillsList(parsed);
+      break;
+    case "packs":
+      cmdSkillsPacks();
+      break;
+    case "add":
+      await cmdSkillsAdd(parsed);
+      break;
+    case "update":
+      await cmdSkillsUpdate(parsed);
+      break;
+    case "status":
+      cmdSkillsStatus(parsed);
+      break;
+    default:
+      throw new Error(
+        `Unknown skills subcommand "${sub}". Available: list, packs, add, update, status`,
+      );
+  }
+}
+
+const SURFACE_CHOICES = {
+  "1": "expo-mobile",
+  "2": "native-android",
+  "3": "web",
+  "4": "minimal",
+  "expo-mobile": "expo-mobile",
+  "native-android": "native-android",
+  web: "web",
+  minimal: "minimal",
+  default: "default",
+  native: "native",
+};
+
+const ANDROID_OR_RN_PRESETS = new Set([
+  "expo-mobile",
+  "default",
+  "native-android",
+  "native",
+  "minimal",
+]);
+
+function normalizeSurfaceChoice(value, fallback) {
+  if (!value) return fallback;
+  const key = String(value).trim().toLowerCase();
+  return SURFACE_CHOICES[key] || key;
+}
+
 async function promptPreferences(projectRoot, parsed) {
   const detected = detectProjectEnvironment(projectRoot);
+  const explicitPreset = parsed.values.preset || parsed.values.surface || null;
+  let chosenPreset = explicitPreset || "default";
   const preferences = {
     packageManager: parsed.values.pm || undefined,
     openOutput: parsed.flags.has("--no-open-output") ? false : undefined,
@@ -110,16 +299,34 @@ async function promptPreferences(projectRoot, parsed) {
     !process.env.CI;
 
   if (!interactive) {
-    return preferences;
+    return { preferences, preset: chosenPreset };
   }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
-    console.log("\n[expo-android-kit] Project environment detected:");
-    console.log(`  Package manager: ${detected.packageManager} (from ${detected.packageManagerSource})`);
-    console.log(`  Validator:       ${detected.detectedValidator}`);
-    console.log(`  expo-image:      ${detected.hasExpoImage ? "installed" : "not installed"}`);
+    console.log("\n[kerf] Project environment detected:");
+    console.log(`  Detected surface: ${detected.detectedSurface} (${detected.detectedFramework})`);
+    console.log(`  Package manager:  ${detected.packageManager} (from ${detected.packageManagerSource})`);
+    console.log(`  Validator:        ${detected.detectedValidator}`);
     console.log("");
+
+    if (!explicitPreset) {
+      const defaultSurface =
+        detected.detectedSurface === "unknown" ? "expo-mobile" : detected.recommendedPreset;
+      console.log(
+        "  [1] expo-mobile (Expo / React Native)  [2] native-android (Kotlin / Nitro / Gradle)  [3] web (Web / TanStack Start / Vite / Next / PWA / Electron / Tauri)  [4] minimal",
+      );
+      const ans = (await rl.question(`Target surface / preset [1-4 or name] (${defaultSurface}): `))
+        .trim()
+        .toLowerCase();
+      chosenPreset = normalizeSurfaceChoice(ans, defaultSurface);
+    }
+
+    const includesAndroidOrRn = ANDROID_OR_RN_PRESETS.has(chosenPreset);
+
+    if (includesAndroidOrRn) {
+      console.log(`  expo-image:       ${detected.hasExpoImage ? "installed" : "not installed"}`);
+    }
 
     if (!preferences.packageManager) {
       const ans = (
@@ -140,43 +347,45 @@ async function promptPreferences(projectRoot, parsed) {
       if (ans) preferences.hygiene.validator = ans;
     }
 
-    if (preferences.hygiene.enforceExpoImage === undefined && detected.hasExpoImage) {
-      const ans = (await rl.question("Hard-fail `react-native` <Image> in favor of `expo-image`? [Y/n]: "))
-        .trim()
-        .toLowerCase();
-      if (ans === "n" || ans === "no") {
-        preferences.hygiene.enforceExpoImage = false;
-      } else {
-        preferences.hygiene.enforceExpoImage = true;
+    if (includesAndroidOrRn) {
+      if (preferences.hygiene.enforceExpoImage === undefined && detected.hasExpoImage) {
+        const ans = (await rl.question("Hard-fail `react-native` <Image> in favor of `expo-image`? [Y/n]: "))
+          .trim()
+          .toLowerCase();
+        if (ans === "n" || ans === "no") {
+          preferences.hygiene.enforceExpoImage = false;
+        } else {
+          preferences.hygiene.enforceExpoImage = true;
+        }
       }
-    }
 
-    if (preferences.openOutput === undefined) {
-      const ans = (
-        await rl.question("Auto-reveal built APKs/AABs in your OS file explorer? [Y/n]: ")
-      )
-        .trim()
-        .toLowerCase();
-      if (ans === "n" || ans === "no") {
-        preferences.openOutput = false;
-      } else {
-        preferences.openOutput = true;
+      if (preferences.openOutput === undefined) {
+        const ans = (
+          await rl.question("Auto-reveal built APKs/AABs in your OS file explorer? [Y/n]: ")
+        )
+          .trim()
+          .toLowerCase();
+        if (ans === "n" || ans === "no") {
+          preferences.openOutput = false;
+        } else {
+          preferences.openOutput = true;
+        }
       }
     }
   } finally {
     rl.close();
   }
 
-  return preferences;
+  return { preferences, preset: chosenPreset };
 }
 
 async function cmdInit(parsed) {
   const projectRoot = process.cwd();
-  const preferences = await promptPreferences(projectRoot, parsed);
+  const { preferences, preset } = await promptPreferences(projectRoot, parsed);
 
   const res = initProject(projectRoot, {
     dir: parsed.values.dir || DEFAULT_TARGET_DIR,
-    preset: parsed.values.preset || "default",
+    preset,
     wire: !parsed.flags.has("--no-wire"),
     force: parsed.flags.has("--force"),
     overwriteScripts: parsed.flags.has("--overwrite-scripts"),
@@ -185,7 +394,7 @@ async function cmdInit(parsed) {
 
   const written = res.results.filter((r) => r.status === "written").length;
   const skipped = res.results.filter((r) => r.status === "skipped-existing").length;
-  console.log(`\n[expo-android-kit] Initialized in ${res.targetDir}/`);
+  console.log(`\n[kerf] Initialized in ${res.targetDir}/`);
   console.log(`  Modules:     ${res.modules.join(", ")}`);
   console.log(`  Files:       ${written} written, ${skipped} skipped (already modified)`);
   console.log(
@@ -209,8 +418,35 @@ async function cmdInit(parsed) {
       `  metro:       optional — wrap getDefaultConfig with withExpoAndroidKitMetro from "${res.wiring.metroHint}"`,
     );
   }
+  if (res.wiring.designKitHint) {
+    console.log(
+      `  design-kit:  see "${res.wiring.designKitHint.precedence}" and "${res.wiring.designKitHint.workflow}"`,
+    );
+  }
+  if (res.wiring.gradleNativeHint) {
+    console.log(
+      `  gradle:      run \`android:patch\` or "${res.wiring.gradleNativeHint}" to patch Gradle/CMake directly`,
+    );
+  }
+
+  const skillsArg = parsed.values.skills;
+  if (skillsArg && skillsArg.trim().toLowerCase() !== "none") {
+    const skillRes = await installSkills(projectRoot, skillsArg, {
+      skillsDir: parsed.values.skillsDir || undefined,
+      force: parsed.flags.has("--force"),
+      dryRun: parsed.flags.has("--dry-run"),
+    });
+    console.log(
+      `  skills:      ${skillRes.results.length} processed in ${skillRes.skillsDir} (${skillRes.downloads} download(s))`,
+    );
+    for (const item of skillRes.results) {
+      const suffix = item.message ? ` — ${item.message}` : "";
+      console.log(`               - ${item.status.padEnd(18)} ${item.folder}${suffix}`);
+    }
+  }
+
   console.log(
-    "\nYou own every file in that folder. Customize freely; run `expo-android-kit diff` later to check upstream updates.\n",
+    "\nYou own every file in that folder. Customize freely; run `kerf diff` later to check upstream updates.\n",
   );
 }
 
@@ -221,7 +457,7 @@ function cmdAdd(parsed) {
     force: parsed.flags.has("--force"),
   });
   const written = res.results.filter((r) => r.status === "written").length;
-  console.log(`\n[expo-android-kit] Added [${res.modules.join(", ")}] into ${res.targetDir}/ (${written} files written).\n`);
+  console.log(`\n[kerf] Added [${res.modules.join(", ")}] into ${res.targetDir}/ (${written} files written).\n`);
 }
 
 function cmdDiff(parsed) {
@@ -231,7 +467,7 @@ function cmdDiff(parsed) {
     modules: modules.length > 0 ? modules : null,
   });
 
-  console.log(`\n[expo-android-kit] Diff for ${report.targetDir}/ (manifest v${report.manifest.kitVersion} -> kit v${pkg.version}):\n`);
+  console.log(`\n[kerf] Diff for ${report.targetDir}/ (manifest v${report.manifest.kitVersion} -> kerf v${pkg.version}):\n`);
   for (const entry of report.entries) {
     const tag = {
       "up-to-date": "  up-to-date      ",
@@ -256,7 +492,7 @@ function cmdUpdate(parsed) {
     dryRun: parsed.flags.has("--dry-run"),
   });
 
-  console.log(`\n[expo-android-kit] Update summary for ${res.targetDir}/:\n`);
+  console.log(`\n[kerf] Update summary for ${res.targetDir}/:\n`);
   for (const item of res.actions) {
     if (item.action === "up-to-date") continue;
     const extra = item.incomingPath ? ` -> ${item.incomingPath}` : "";
@@ -285,6 +521,9 @@ async function main() {
     case "update":
       cmdUpdate(parsed);
       break;
+    case "skills":
+      await cmdSkills(parsed);
+      break;
     case undefined:
     case "help":
     case "--help":
@@ -299,6 +538,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`[expo-android-kit] Error: ${error.message}`);
+  console.error(`[kerf] Error: ${error.message}`);
   process.exit(1);
 });

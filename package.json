@@ -1,11 +1,13 @@
 {
-  "name": "expo-android-kit",
-  "version": "0.2.0",
-  "description": "Shadcn-style, zero-dependency Expo & Android build optimization kit. Copies clean, editable .cjs modules into your repo for Gradle 9.x tuning, cross-repo portable ccache, CMake long-path config, optional product flavors, APK LRU cache, fast adb workflow, Babel un-barreling, and an interactive TUI task runner.",
+  "name": "kerf",
+  "version": "0.3.0",
+  "description": "kerf — shadcn-style, zero-dependency, cross-platform, framework-agnostic & agent-agnostic engineering and design kit for Expo, React Native, Nitro, native Android/iOS, and Web.",
   "main": "./src/scaffold.js",
   "bin": {
-    "expo-android-kit": "./bin/cli.js",
-    "eak": "./bin/cli.js"
+    "kerf": "./bin/cli.js",
+    "krf": "./bin/cli.js",
+    "eak": "./bin/cli.js",
+    "expo-android-kit": "./bin/cli.js"
   },
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -19,16 +21,20 @@
     "LICENSE"
   ],
   "keywords": [
+    "kerf",
+    "shadcn",
     "expo",
+    "react-native",
     "android",
+    "ios",
+    "web",
+    "design-system",
+    "design-md",
+    "agent-skills",
     "gradle",
     "ccache",
     "cmake",
-    "react-native",
-    "build-cache",
-    "adb",
-    "shadcn",
-    "windows"
+    "zero-dependency"
   ],
   "engines": {
     "node": ">=18"

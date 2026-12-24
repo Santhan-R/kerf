@@ -1,16 +1,16 @@
-# Architecture — expo-android-kit
+# Architecture — kerf
 
 ## Layout
-- `bin/cli.js` — Scaffolder CLI (`init`, `add`, `list`, `diff`, `update`).
-- `src/registry.js` — Modular component registry (`core`, `gradle-perf`, `cmake-cache`, `product-flavors`, `shared-keystore`, `babel-lucide`, `task-runner`) and presets (`default`, `minimal`, `native`).
-- `src/scaffold.js` — File copy, `kit.json` manifest management, `app.json` / `package.json` wiring, and `diff` / `update` conflict handling (`--write-incoming`, `--force`, `--dry-run`).
+- `bin/cli.js` — Scaffolder CLI (`init`, `add`, `list`, `diff`, `update`, `skills [list|packs|add|update|status]`). Bins: `kerf`, `krf`, `eak`, `expo-android-kit`.
+- `src/registry.js` — 21 layered modules (50 template files) across `universal` (6), `android` (8), `rn` (3), `ios` (1), `adapter` (3); presets `expo-mobile`, `native-android`, `web`, `minimal` (aliases: `default`, `native`); module alias `babel-lucide` → `babel-unbarrel`.
+- `src/scaffold.js` — File copy, `kerf.json` (plus legacy `tools/android-kit/kit.json`) manifest handling, surface/framework & env detection (`expo-mobile`, `native-android`, `web` incl. TanStack Start/Vite/Next/Electron/Tauri/Capacitor/PWA, `unknown`), interactive picker preferences (`--surface` alias), `app.json` / `package.json` wiring, and `diff` / `update` (`--write-incoming`, `--force`, `--dry-run`).
+- `src/skills.js` — Zero-dependency upstream GitHub agent-skills installer (pure-JS USTAR/PAX/GNU tar + `node:zlib` gunzip + HTTPS `fetch()`), 29 catalog skills, 8 packs (`mobile-default`, `default`, `design-craft`, `editorial-visuals`, `3d-production`, `motion-video`, `expo-ui`, `web-default`), standalone opt-in `gemini-frontend-design`, ad-hoc `owner/repo[:path]` specs, and `skills-lock.json` v2.
 - `src/hash.js` — LF-normalized SHA-256 hashing and concise line-diff summaries.
-- `templates/` — Plain, zero-dependency `.cjs` files copied into target repos:
-  - `app.plugin.cjs` — Dynamically composes whichever `plugin/*.cjs` modules exist in the repo.
-  - `cli.cjs` — Local workflow CLI (`run`, `apk [--aab]`, `dev-apk`, `wifi`, `clean`, `sync-keystore`, `doctor`, `menu`).
-  - `babel.cjs` — Extensible Metro/Babel barrel un-barreler (`lucide-react-native`, `lodash`, `date-fns`, `SIMPLE_BARRELS`).
-  - `lib/*.cjs` — `adb`, `cache` (LRU), `config`, `env`, `fingerprint`, `pm` (bun/pnpm/yarn/npm), `tools` (cross-repo `ccache`, `fetch()`, Dev Drive ReFS detection).
-  - `plugin/*.cjs` — `gradle-perf`, `cmake-cache`, `product-flavors`, `shared-keystore` (each lazy-loads `expo/config-plugins`).
-  - `task-runner/*.cjs` — Zero-dependency interactive TUI, `package.json` auto-discovery, script sync, and PowerShell/Zsh/Bash completions.
+- `templates/` — Plain, zero-dependency `.cjs` modules and design-kit docs:
+  - Universal: `cli.cjs`, `lib/{config,env,pm,reveal,precommit}.cjs`, `task-runner/*.cjs` (6), `design-tokens/index.cjs`, `design-kit/**` (18, incl. `check.cjs`, `check.test.cjs`, `PRECEDENCE.md`, `WORKFLOW.md`, and `references/{resources,craft-toolbox,web-inspiration,web-motion-stack,media-3d-stack}.md`), `skills/sync.cjs`.
+  - Android: `lib/{adb,cache,fingerprint,tools,audit,bench}.cjs`, `plugin/{gradle-perf,cmake-cache,page-size-16k,shared-keystore,size-opt}.cjs`.
+  - React Native: `babel.cjs`, `metro.cjs`, `lib/hygiene.cjs`.
+  - iOS: `lib/ios.cjs` (darwin-guarded environment diagnostics, simulator list, DerivedData cleanup).
+  - Adapters: `app.plugin.cjs`, `plugin/product-flavors.cjs`, `adapter/gradle-native.cjs`.
 - `docs/` — `OPTIMIZATIONS.md`, `CUSTOMIZATION.md`, `MACHINE-SETUP.md`, and `TBD/ENTERPRISE-ROADMAP.md`.
-- `test/kit.test.js` — Built-in `node:test` smoke suite.
+- `test/` — `node:test` suites (`kit.test.js`, `design-kit.test.js`, `modules.test.js`, `skills.test.js`) plus `templates/design-kit/check.test.cjs`.

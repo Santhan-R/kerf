@@ -1,93 +1,184 @@
-# expo-android-kit
+# kerf
 
-A **shadcn-style**, zero-dependency Expo & Android build optimization kit.
+A **shadcn-style**, zero-dependency, cross-platform, framework-agnostic & agent-agnostic engineering and design kit (`v0.3.0`, formerly `expo-android-kit`).
 
-Instead of locking build scripts, Gradle patches, and dev tools inside `node_modules`, `expo-android-kit` copies clean, readable `.cjs` modules directly into your repository (default: `tools/android-kit/`). **You own the code** — customize any file directly, commit it to git, and pull upstream improvements whenever you want with `diff` and `update`.
+Instead of locking build scripts, Gradle patches, design compilers, and agent workflows inside `node_modules`, `kerf` copies clean, readable `.cjs` modules and markdown playbooks directly into your repository (default: `tools/kerf/`). **You own the code** — customize any file directly, commit it to git, and pull upstream improvements whenever you want with `diff` and `update`.
+
+CLI aliases: `kerf`, `krf`, `eak` (plus `expo-android-kit` for backward compatibility).
 
 ## Philosophy
 
-Android, Gradle, AGP, React Native, and Expo internals shift every few months, and every project has its own quirks (flavors, signing, CI, TUI themes, custom scripts). Fighting a black-box `node_modules` package slows both humans and coding agents down.
+Build toolchains, platform APIs, and coding-agent skills shift constantly, and every project has its own flavors, signing, design tokens, and CI rules. Fighting a black-box `node_modules` package slows both humans and agents down.
 
-With `expo-android-kit`:
-- **Zero runtime dependency** in `package.json` or `node_modules` (~45 KB of plain `.cjs` files).
-- **Works in ESM (`"type": "module"`), CJS, and monorepos** without touching your root `package.json` `"type"` field.
-- **Works with `bun`, `pnpm`, `yarn`, and `npm`** — auto-detected from `packageManager` or lockfiles. Uses standard Web `fetch()` (Bun's native HTTP stack under Bun, Node's built-in undici under Node 18+).
-- **Safe upstream updates** — a SHA-256 `kit.json` manifest tracks original hashes so `update` fast-forwards untouched files and never clobbers your local customizations.
+With `kerf`:
+- **Zero runtime dependencies** in `package.json` or `node_modules` — built-in `node:*` modules and global Web `fetch()` only (Node 18+ or Bun).
+- **Works in ESM (`"type": "module"`), CJS, and monorepos** — every scaffolded script is `.cjs` so your root `package.json` `"type"` field is never touched.
+- **Multi-package-manager** — auto-detects `bun`, `pnpm`, `yarn`, and `npm` from `packageManager` or lockfiles.
+- **Safe upstream updates** — LF-normalized SHA-256 `kerf.json` manifests track original hashes so `update` fast-forwards untouched files and never clobbers local customizations.
 
 ## Quickstart
 
-Scaffold the full kit into your Expo repo:
+Pick the preset that matches your repository:
 
 ```bash
-# Using local path (or github:<user>/expo-android-kit)
-bunx expo-android-kit init
-# or: npx expo-android-kit init
+# Expo / React Native (full build perf, design kit, hygiene, audit, bench & skills)
+npx kerf init --surface expo-mobile --skills mobile-default
+
+# Pure native Android / Kotlin / Nitro / bare RN (direct Gradle/CMake patching, no Expo)
+npx kerf init --surface native-android
+
+# Web / TanStack Start / Vite / Next / PWA / Electron / Tauri (design-tokens, design-kit & skills)
+npx kerf init --surface web --skills web-default
+
+# Minimal Expo Android perf only (Gradle tuning + CMake ccache + 16 KB page size)
+npx kerf init --surface minimal
 ```
 
-Or pick a preset / specific modules:
+(`--surface` and `--preset` are interchangeable; `default` aliases `expo-mobile` and `native` aliases `native-android`. In an interactive TTY without flags, `kerf init` auto-detects the surface & framework — Expo, React Native, `@tanstack/react-start`, Vite, Next, Astro, SvelteKit, Nuxt, Remix, React Router, SolidStart, Electron, Tauri, Capacitor, PWA, or pure Gradle — and prompts you to confirm.)
+
+Add individual modules or customize target directory:
 
 ```bash
-# Minimal (Gradle tuning + CMake ccache + fast CLI, no flavors/TUI)
-npx expo-android-kit init --preset minimal
+# Add modules later (dependencies expand automatically)
+npx kerf add task-runner babel-unbarrel ios-cli
 
-# Non-Expo / native Kotlin / Nitro-UI repos (CLI tools + ADB + TUI only)
-npx expo-android-kit init --preset native
-
-# Add a single module later (shadcn-style)
-npx expo-android-kit add task-runner babel-lucide
-
-# Custom target directory
-npx expo-android-kit init --dir scripts/android-kit
+# Custom target directory + non-interactive defaults
+npx kerf init --preset expo-mobile --dir scripts/kerf --yes
 ```
 
 Check for upstream improvements and apply them safely:
 
 ```bash
-npx expo-android-kit diff
-npx expo-android-kit update                  # updates untouched files, preserves customized ones
-npx expo-android-kit update --write-incoming # writes <file>.incoming for 3-way merge on conflicts
+npx kerf diff
+npx kerf update                   # updates untouched files, preserves customized ones
+npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on conflicts
 ```
 
 ## Module Catalog
 
-| Module | Files Copied | What It Does |
+21 layered modules (50 template files) grouped by platform responsibility:
+
+### Universal
+
+| Module | Files | What It Does |
 | --- | --- | --- |
-| `core` | `cli.cjs`, `app.plugin.cjs`, `lib/*.cjs` | Local CLI (`run`, `apk`, `dev-apk`, `wifi`, `clean`, `doctor`), multi-PM, cross-repo portable `ccache`, APK LRU disk cache, ADB & fingerprint helpers |
-| `gradle-perf` | `plugin/gradle-perf.cjs` | Gradle 9.x tuning, Kotlin incremental/cache, unused AGP `buildFeatures` trimming, `providers.exec` config-cache patch |
-| `cmake-cache` | `plugin/cmake-cache.cjs` | `-DCMAKE_OBJECT_PATH_MAX=1024`, `ccache`/`sccache` launcher injection into `:app` + native subprojects, `-fno-pch-timestamp` |
-| `product-flavors` | `plugin/product-flavors.cjs` | Device-installed `eakNativeFingerprint` metadata + opt-in `dev`/`uat`/`prod` flavors & byte-compared `strings.xml` / `google-services.json` |
-| `shared-keystore` | `plugin/shared-keystore.cjs` | Opt-in byte-compared `debug.keystore` sync (never bumps mtime when identical) |
-| `babel-lucide` | `babel.cjs` | Extensible Metro/Babel barrel un-barreler (`lucide-react-native`, `lodash`, `date-fns`, plus custom map) |
-| `task-runner` | `task-runner/*.cjs` | Interactive searchable TUI dashboard (`menu`), `package.json` auto-discovery, `--sync`, PowerShell/Zsh/Bash completions |
+| `core` | `cli.cjs`, `lib/config.cjs`, `lib/env.cjs`, `lib/pm.cjs`, `lib/reveal.cjs` | Local CLI entrypoint, config/env loaders, multi-PM detection, OSC 8 links & OS file-explorer reveal |
+| `task-runner` | `task-runner/*.cjs` (6 files) | Zero-dependency interactive TUI dashboard (`menu`), `package.json` auto-discovery, `--sync`, PowerShell/Zsh/Bash completions |
+| `precommit` | `lib/precommit.cjs` | Multi-PM parallelized pre-commit runner (serial `lint:fix`/`format` + parallel typecheck, lint, design, hygiene) |
+| `design-tokens` | `design-tokens/index.cjs` | Zero-dependency `DESIGN.md` YAML front-matter compiler, WCAG 2.1 contrast gate & `uniwind`/`css`/`json` emitters |
+| `design-kit` | `design-kit/**` (18 files) | 4-stage design-system workflow, `PRECEDENCE.md`, focused surface-aware references (`craft-toolbox.md`, `web-inspiration.md`, `web-motion-stack.md`, `media-3d-stack.md`), `DESIGN.md` & brief templates, and `check.cjs` perf gate + tests |
+| `skills` | `skills/sync.cjs` | Local agent-skills integrity verifier (`cli.cjs skills [status\|list\|verify]`) against `skills-lock.json` |
+
+### Android / Gradle
+
+| Module | Files | What It Does |
+| --- | --- | --- |
+| `android-cli` | `lib/adb.cjs`, `lib/cache.cjs`, `lib/fingerprint.cjs`, `lib/tools.cjs` | ADB device/Wi-Fi workflow, APK LRU disk cache, native fingerprint, cross-repo portable `ccache` & CMake/SDK tools |
+| `gradle-perf` | `plugin/gradle-perf.cjs` | Gradle 9.x tuning, Kotlin incremental/cache, unused AGP `buildFeatures` trimming & `providers.exec` config-cache patch |
+| `cmake-cache` | `plugin/cmake-cache.cjs` | `-DCMAKE_OBJECT_PATH_MAX=1024` + `ccache`/`sccache` launcher injection for `:app` and native subprojects |
+| `page-size-16k` | `plugin/page-size-16k.cjs` | Android 16 KB memory page-size CMake flags and uncompressed `jniLibs` packaging helper |
+| `shared-keystore` | `plugin/shared-keystore.cjs` | Byte-compared sync of shared `debug.keystore` into `android/app/debug.keystore` |
+| `size-opt` | `plugin/size-opt.cjs` | Fresco GIF/WebP toggles, locale `resourceConfigurations`, packaging excludes, R8 `Log.v/d` stripping & WebP re-encoding |
+| `audit` | `lib/audit.cjs` | Post-build APK/AAB zip, Metro sourcemap, R8 `mapping.txt` & `aapt2` locale analyzer with JSON baseline & CI budget gate |
+| `bench` | `lib/bench.cjs` | Physical-device release benchmark runner: cold-start TTID, `dumpsys gfxinfo` frame jank & `dumpsys meminfo` snapshots |
+
+### React Native / JS
+
+| Module | Files | What It Does |
+| --- | --- | --- |
+| `babel-unbarrel` | `babel.cjs` | Extensible Metro/Babel barrel un-barreler (`lucide-react-native`, `lucide`, `@expo-google-fonts/*`, `lodash`, `date-fns`, custom map) |
+| `metro-perf` | `metro.cjs` | Metro config wrapper enforcing `inlineRequires: true` and standard non-runtime `blockList` exclusions |
+| `hygiene` | `lib/hygiene.cjs` | Static invariant checker (`cli.cjs check [--strict]`): hard errors (RN `Image`, font barrels, validator policy) & warnings |
+
+### iOS / Xcode
+
+| Module | Files | What It Does |
+| --- | --- | --- |
+| `ios-cli` | `lib/ios.cjs` | Cross-platform-safe iOS/Xcode environment diagnostics, simulator listing & DerivedData cleanup (`cli.cjs ios`) |
+
+### Framework Adapters
+
+| Module | Files | What It Does |
+| --- | --- | --- |
+| `expo-plugin` | `app.plugin.cjs` | Unified Expo config plugin composing whichever Android optimization plugins are installed |
+| `product-flavors` | `plugin/product-flavors.cjs` | Device-installed native fingerprint metadata + optional `dev`/`uat`/`prod` flavors and byte-compared flavor resources |
+| `gradle-native` | `adapter/gradle-native.cjs` | Framework-agnostic direct Gradle/CMake patcher for pure Kotlin/Android/Nitro/bare RN projects (`cli.cjs gradle-patch`) |
+
+## Agent Skills (`kerf skills`)
+
+Manage upstream GitHub agent skills with zero external dependencies (pure-JS tar/gzip extraction, HTTPS `fetch()`, no `tar` CLI needed) and deterministic `skills-lock.json` **v2** tracking:
+
+```bash
+kerf skills list                                    # Inspect 29 catalog skills + lockfile status
+kerf skills packs                                   # Show 8 packs: mobile-default, default, design-craft, editorial-visuals, 3d-production, motion-video, expo-ui, web-default
+kerf skills add mobile-default                      # Install pack into .agents/skills/ (caches shared repo tarballs)
+kerf skills add editorial-visuals                   # Optional: research-visuals, deep-research, nano-banana-parallax
+kerf skills add 3d-production                       # Optional: img2threejs + 6 curated blender-skills
+kerf skills add motion-video                        # Optional: remotion, emil, video-shotcraft, hyperframes & 3 iart skills
+kerf skills add owner/repo:path/to/skill            # Install ad-hoc GitHub skill (supports @ref too)
+kerf skills add design-craft --skills-dir .claude/skills
+kerf skills update                                  # Refresh installed skills from upstream
+kerf skills status                                  # Verify local hashes against skills-lock.json
+```
+
+Pass `--dry-run` or `--force` as needed. Set `GITHUB_TOKEN` / `GH_TOKEN` to raise GitHub API rate limits (falls back gracefully to the configured ref if offline or rate-limited).
+
+## Design Kit & Token Pipeline
+
+`design-kit` + `design-tokens` provide a 3-layer, agent-agnostic design engineering workflow centered on a single executable source of truth (`DESIGN.md`):
+
+1. **Layer A — Upstream Specialist Skills** installed into `.agents/skills/` and governed by `design-kit/PRECEDENCE.md`.
+2. **Layer B — Executable 4-Stage Pipeline**:
+   `DESIGN.md` (YAML front-matter) → zero-dependency Node/Bun compiler (`design-tokens/index.cjs`) → automatic **WCAG 2.1 contrast gate** → idempotent **`uniwind` / `css` / `json` emitters** (with `--check` drift detection) → **`check.cjs`** physical release-build performance gate (`0` PASS, `1` FAIL, `2` UNVERIFIED).
+3. **Layer C — Focused Surface-Aware References** (`design-kit/references/`), indexed by `resources.md`:
+   - `craft-toolbox.md` *(all surfaces)* — Fontshare/mono rotation matrix (anti-slop), 4 palette mood recipes, `Realtime Colors`/`Pastel` + WCAG 2.1 gate, icon variety, and `SnapDOM` web visual QA.
+   - `web-inspiration.md` *(`web | pwa | electron | tauri` Stage 1)* — inspiration galleries by archetype.
+   - `web-motion-stack.md` *(`web | pwa | electron | tauri` Stage 3)* — Tier 1–3 web animation/canvas/3D/audio stack with dynamic `import()`, zero idle CPU, and `prefers-reduced-motion` guardrails.
+   - `media-3d-stack.md` *(on-demand only)* — offline 3D stills (Sculta, Bob, Blender), procedural Web 3D (`img2threejs`, Three.js, Lume), and launch video/explainer tooling.
+
+```bash
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target uniwind
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target css --out-css src/tokens.css --out-json src/tokens.json
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target json --out-json src/tokens.json
+node ./tools/kerf/design-tokens/index.cjs --design DESIGN.md --target uniwind --check
+node --test ./tools/kerf/design-kit/check.test.cjs
+node ./tools/kerf/design-kit/check.cjs perf-report.json
+```
 
 ## Local CLI Usage (After `init`)
 
-`init` wires scripts into your `package.json` using `bun --no-env-file` (for Bun repos) or `node` (for pnpm/yarn/npm repos):
+`init` wires scripts into `package.json` using `bun --no-env-file` (for Bun repos) or `node` (for pnpm/yarn/npm repos):
 
 ```bash
-# Interactive TUI dashboard
-bun run s                   # or: pnpm run s / npm run s
-
-# Build/cache-hit/skip, install, launch & start Metro
-bun run android             # Wi-Fi / emulator
+bun run s                   # Interactive TUI task runner (or: pnpm run s / npm run s)
+bun run android             # Build/cache-hit/skip, install, launch & start Metro
 bun run android:usb         # Physical USB with adb reverse
-
-# Release APK & Play Store AAB
 bun run build:apk           # Single-arch arm64-v8a release APK
-node ./tools/android-kit/cli.cjs apk --aab   # Signed/minified Play Store AAB
-bun run build:dev-apk       # Cached Dev Client APK (< 1s on cache hit)
-
-# Diagnostics, Wi-Fi ADB, native cleanup
+node ./tools/kerf/cli.cjs apk --aab   # Signed/minified Play Store AAB
+bun run build:dev-apk       # Cached Dev Client APK
 bun run android:doctor      # SDK, Dev Drive, CMake/Ninja, ccache, APK cache, ADB
-bun run android:wifi        # mDNS wireless debugging or USB tcpip 5555
-bun run clean:native        # Reclaims ~10 GB/repo while preserving prebuilt natives & ccache
+bun run android:check       # Static hygiene invariants (--strict for CI)
+bun run android:audit       # APK/AAB zip, sourcemap, R8 & locale analyzer
+bun run android:bench       # Device TTID, gfxinfo jank & meminfo benchmark
+bun run android:patch       # Direct Gradle/CMake patcher (native-android preset)
+bun run design:sync         # Compile DESIGN.md tokens with WCAG contrast gate
+bun run precommit           # Parallelized multi-PM pre-commit pipeline
+bun run skills:verify       # Verify local agent skills against skills-lock.json
+bun run clean:native        # Reclaim build artifacts while preserving prebuilts & ccache
 ```
+
+## Backward Compatibility
+
+Existing **`expo-android-kit`** installations continue to work seamlessly without migration or duplicate manifests:
+- `findManifest()` auto-discovers legacy `tools/android-kit/kit.json` (plus `scripts/android-kit/`, `.android-kit/`, `tools/kerf/`, `scripts/kerf/`, `.kerf/`).
+- `diff`, `update`, and `add` update the existing manifest in place.
+- Module alias `babel-lucide` → `babel-unbarrel`, preset aliases `default` → `expo-mobile` and `native` → `native-android`, and bin aliases `eak` / `expo-android-kit` remain supported.
 
 ## Documentation
 
-- [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — How cross-repo `ccache`, AGP feature trimming, APK LRU cache, device-fingerprint skips, R8/AAB, and Babel un-barreling work.
-- [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — How to edit any copied file safely, customize the TUI/Babel/Gradle/flavors, and merge upstream updates with `diff` / `update`.
-- [**Machine Setup & Portability**](docs/MACHINE-SETUP.md) — Windows 11 Dev Drive (ReFS) setup, machine-specific environment variables, Defender exclusions, and expanding to macOS, Linux, and CI.
+- [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — Cross-repo `ccache`, AGP feature trimming, APK LRU cache, device-fingerprint skips, R8/AAB, and Babel un-barreling.
+- [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — Editing copied files safely, customizing Gradle/flavors/TUI/Babel, and merging upstream updates with `diff` / `update`.
+- [**Machine Setup & Portability**](docs/MACHINE-SETUP.md) — Windows 11 Dev Drive (ReFS), environment variables, Defender exclusions, macOS, Linux, and CI.
 
 ## License
 

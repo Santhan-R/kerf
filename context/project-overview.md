@@ -1,9 +1,10 @@
-# Project Overview — expo-android-kit
+# Project Overview — kerf
 
-`expo-android-kit` is a zero-dependency, shadcn-style scaffolder and template library for fast local Android builds and multi-environment development workflows in Expo, React Native, and (optionally) native Android projects.
+`kerf` (`v0.3.0`, formerly `expo-android-kit`) is a zero-dependency, shadcn-style, cross-platform, framework-agnostic & agent-agnostic engineering and design kit for Expo, React Native, Nitro, native Android/iOS, and Web repositories.
 
 ## Goals
-- **Own the code**: `expo-android-kit init` / `add` copies plain `.cjs` files into the target repo (default: `tools/android-kit/`), leaving zero runtime dependency in `package.json` or `node_modules`.
-- **Safe upstream updates**: `kit.json` stores line-ending-normalized SHA-256 hashes of original template files so `diff` and `update` fast-forward untouched files while preserving local customizations.
-- **Maximize local Android build speed (Windows-first, cross-platform)**: Gradle 9.x tuning, AGP unused feature trimming, Kotlin build cache, cross-repo portable `ccache` (`CCACHE_NOHASHDIR` + `CCACHE_BASEDIR`), CMake long-path protection, flavor-invariant prebuild, device-installed fingerprint skip, bounded APK LRU disk cache, release AAB + R8/shrinkResources, extensible Babel barrel un-barreling, and an interactive TUI task runner.
-- **Multi-package-manager & ESM-safe**: Auto-detects `bun`, `pnpm`, `yarn`, and `npm`; `.cjs` templates run cleanly inside `"type": "module"` repos and monorepos.
+- **Own the code**: `kerf init` / `add` copies plain `.cjs` modules and markdown playbooks into the target repo (default: `tools/kerf/`), leaving zero runtime dependency in `package.json` or `node_modules`.
+- **Safe upstream updates & legacy compat**: `kerf.json` stores LF-normalized SHA-256 hashes so `diff` and `update` fast-forward untouched files while preserving local customizations; existing `tools/android-kit/kit.json` installations are auto-discovered and updated in place (with `babel-lucide` → `babel-unbarrel` alias).
+- **Layered build speed & quality**: Universal (`core`, `task-runner`, `precommit`, `design-tokens`, `design-kit`, `skills`), Android/Gradle (`android-cli`, `gradle-perf`, `cmake-cache`, `page-size-16k`, `shared-keystore`, `size-opt`, `audit`, `bench`), React Native (`babel-unbarrel`, `metro-perf`, `hygiene`), iOS (`ios-cli`), and Adapters (`expo-plugin`, `product-flavors`, `gradle-native`).
+- **Executable design system & agent skills**: Single-source `DESIGN.md` compiler with WCAG 2.1 contrast gating (`uniwind`/`css`/`json` emitters), 4-stage `design-kit` workflow + `check.cjs` release perf gate, and `kerf skills` GitHub tarball installer with `skills-lock.json` v2 tracking.
+- **Multi-PM & ESM-safe**: Auto-detects `bun`, `pnpm`, `yarn`, and `npm`; `.cjs` templates run cleanly inside `"type": "module"` repos and monorepos.
