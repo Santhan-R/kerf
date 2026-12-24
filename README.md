@@ -14,9 +14,9 @@ CLI aliases: `kerf`, `krf`, `eak` (plus `expo-android-kit` for backward compatib
 
 ## Live Demo & Showcase
 
-Open the self-contained interactive workbench ([`examples/e2e-workbench.html`](examples/e2e-workbench.html)) directly in any browser — zero server, zero external requests — or walk through all three end-to-end flows in [**docs/DEMO.md**](docs/DEMO.md).
+[**Open the interactive workbench**](https://santhan-r.github.io/kerf/) — a standalone HTML demo with no runtime dependencies or external requests. For offline use, download [`examples/e2e-workbench.html`](examples/e2e-workbench.html) and open it locally. See [**docs/DEMO.md**](docs/DEMO.md) for the three end-to-end flows.
 
-<a href="examples/e2e-workbench.html">
+<a href="https://santhan-r.github.io/kerf/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench-light.png" />
@@ -26,7 +26,7 @@ Open the self-contained interactive workbench ([`examples/e2e-workbench.html`](e
 
 > Captured from a real `kerf init --preset web --yes --skills web-default,editorial-visuals` run against a TanStack Start + Vite ESM repo: **30/30 WCAG 2.1 contrast checks** passing across light & dark themes, **3/3 `check.cjs` perf gate tests**, and **7/7 live GitHub skills** verified in `skills-lock.json` v2.
 
-- **Interactive Showcase:** [`examples/e2e-workbench.html`](examples/e2e-workbench.html) (*Pipeline & Contrast*, *Design Studio*, *Perf Gate*, *Live Skills & Kit*)
+- **Interactive Showcase:** [Open live demo](https://santhan-r.github.io/kerf/) · [HTML source](examples/e2e-workbench.html) (*Pipeline & Contrast*, *Design Studio*, *Perf Gate*, *Live Skills & Kit*)
 - **End-to-End Walkthroughs:** [`docs/DEMO.md`](docs/DEMO.md) (Web/TanStack/Electron/Tauri, Expo/React Native, and pure native Android/Kotlin/Nitro)
 
 ## Philosophy
