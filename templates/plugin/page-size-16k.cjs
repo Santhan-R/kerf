@@ -196,22 +196,22 @@ function ensureUncompressedJniPackaging(appBuildGradle) {
       const body = appBuildGradle.slice(openIdx + 1, closeIdx);
       const after = appBuildGradle.slice(closeIdx);
 
-      const useLegacyRegex = /useLegacyPackaging\s*=?\s*[^\r\n]+/;
+      const useLegacyRegex = /^([ \t]*)useLegacyPackaging(?:\s*=\s*|\s+)[^\r\n]+/m;
       const hasCurrentMarker = body.includes(PACKAGING_MARKER);
       const hasLegacyMarker = LEGACY_PACKAGING_MARKERS.some((marker) => body.includes(marker));
 
-      if (hasCurrentMarker && /useLegacyPackaging\s*=\s*false/.test(body) && !hasLegacyMarker) {
+      if (hasCurrentMarker && /^[ \t]*useLegacyPackaging\s*=\s*false/m.test(body) && !hasLegacyMarker) {
         return appBuildGradle;
       }
 
-      if (hasCurrentMarker && /useLegacyPackaging\s+false/.test(body) && !hasLegacyMarker) {
+      if (hasCurrentMarker && /^[ \t]*useLegacyPackaging\s+false/m.test(body) && !hasLegacyMarker) {
         return appBuildGradle;
       }
 
       if (useLegacyRegex.test(body)) {
         const updatedBody = body.replace(
           useLegacyRegex,
-          `useLegacyPackaging = false ${PACKAGING_MARKER}`,
+          `$1useLegacyPackaging = false ${PACKAGING_MARKER}`,
         );
         return `${before}${updatedBody}${after}`;
       }

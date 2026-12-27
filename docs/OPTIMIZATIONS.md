@@ -27,8 +27,13 @@ This document explains every build-speed, binary-size, runtime-quality, and disk
 ## 2. Gradle 9.x Tuning, Kotlin Cache & AGP Feature Trimming (`plugin/gradle-perf.cjs`)
 
 **What `kerf` configures in `android/gradle.properties`:**
-- `org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC`
-- `kotlin.daemon.jvm.options=-Xmx2g`
+- `org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000`
+  - Uses **G1GC periodic concurrent collections** (`G1PeriodicGCInterval=60000`) so idle Gradle and Kotlin daemons uncommit unused heap pages back to the OS within ~60 seconds instead of holding 2.7–4.5 GB indefinitely under `UseParallelGC`.
+  - Sets `autoshutdownIdleSeconds=600` (10 min instead of Kotlin's 2-hour default) via `-Dkotlin.daemon.jvm.options=...` (comma-separated with no spaces).
+- `kotlin.daemon.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent`
+  - Uses **`kotlin.daemon.jvmargs`** (the top-level property Kotlin Gradle Plugin actually reads, not the ignored `kotlin.daemon.jvm.options` key, which `kerf` removes automatically) so `KotlinCompileDaemon` does not silently inherit Gradle's full heap.
+- `org.gradle.daemon.idletimeout=600000` — shuts down idle Gradle daemons after 10 minutes instead of the 3-hour default.
+- Run `android:stop-daemons` (`cli.cjs stop-daemons`, or `--all` to also terminate lingering `GradleDaemon` / `KotlinCompileDaemon` Java processes without touching Android Studio) to reclaim Java RAM immediately.
 - `org.gradle.parallel=true`, `org.gradle.caching=true`, `org.gradle.vfs.watch=true`
 - `kotlin.incremental=true`, `kotlin.caching.enabled=true` — lets Kotlin compile tasks hit Gradle's local build cache across branches and `clean` runs.
 - `android.nonTransitiveRClass=true` — shrinks generated `R` classes and speeds up resource compilation.

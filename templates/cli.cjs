@@ -4,7 +4,7 @@
  *
  * Local kerf workflow CLI (owned by your repo):
  *   run | apk [--aab] | dev-apk | open | check | audit | bench | wifi | clean |
- *   sync-keystore | doctor | precommit | design | skills | gradle-patch | ios | menu
+ *   stop-daemons | sync-keystore | doctor | precommit | design | skills | gradle-patch | ios | menu
  */
 
 const { spawnSync } = require("node:child_process");
@@ -866,6 +866,115 @@ async function cmdClean(parsed) {
   );
 }
 
+async function cmdStopDaemons(parsed) {
+  const projectRoot = process.cwd();
+  const androidDir = path.join(projectRoot, "android");
+  const gradlewName = process.platform === "win32" ? "gradlew.bat" : "gradlew";
+  const gradlewPath = path.join(androidDir, gradlewName);
+  const stopAll = parsed.flags.has("--all");
+
+  if (fs.existsSync(gradlewPath)) {
+    console.log(`[Daemons] Running ${gradlewName} --stop in ${androidDir}...`);
+    const tools = tryRequire("./lib/tools.cjs");
+    const stopArgs = ["--stop"];
+    if (process.platform === "win32" && tools?.isDevDrivePath(androidDir)) {
+      stopArgs.push("--no-watch-fs");
+    }
+    const res =
+      process.platform === "win32"
+        ? spawnSync(
+            process.env.ComSpec || "cmd.exe",
+            ["/d", "/s", "/c", gradlewPath, ...stopArgs],
+            { cwd: androidDir, env: process.env, stdio: "inherit" },
+          )
+        : spawnSync("./gradlew", stopArgs, {
+            cwd: androidDir,
+            env: process.env,
+            stdio: "inherit",
+          });
+    if (res.status !== 0) {
+      console.warn(
+        `[Daemons] ${gradlewName} --stop exited with status ${res.status ?? "unknown"}.`,
+      );
+    }
+  } else {
+    console.log(
+      `[Daemons] No ${gradlewName} found at ${androidDir}; skipping Gradle wrapper --stop.`,
+    );
+  }
+
+  if (!stopAll) {
+    console.log(
+      "[Daemons] Tip: lingering KotlinCompileDaemon / GradleDaemon processes can be stopped with `--all` (only targets GradleDaemon and KotlinCompileDaemon, never Android Studio).",
+    );
+    return;
+  }
+
+  const targets = [
+    "org.jetbrains.kotlin.daemon.KotlinCompileDaemon",
+    "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+  ];
+
+  if (process.platform === "win32") {
+    const psScript = [
+      "$targets = @('org.jetbrains.kotlin.daemon.KotlinCompileDaemon','org.gradle.launcher.daemon.bootstrap.GradleDaemon')",
+      "$procs = Get-CimInstance Win32_Process | Where-Object { if ($_.ProcessId -eq $PID) { return $false }; if ($_.Name -notmatch '^javaw?\\.exe$') { return $false }; $cmd = $_.CommandLine; if (-not $cmd) { return $false }; ($targets | Where-Object { $cmd -like \"*$_*\" }).Count -gt 0 }",
+      "if (-not $procs) { Write-Output 'NONE'; exit 0 }",
+      "foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; Write-Output (\"STOPPED \" + $p.ProcessId + \" \" + $p.Name) } catch { Write-Output (\"FAILED \" + $p.ProcessId + \" \" + $_.Exception.Message) } }",
+    ].join("; ");
+    const res = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { encoding: "utf8" },
+    );
+    const out = (res.stdout || "").trim();
+    if (res.status !== 0) {
+      console.warn(
+        `[Daemons] Failed to query/stop Windows daemons: ${(res.stderr || "").trim() || `exit ${res.status}`}`,
+      );
+    } else if (!out || out === "NONE") {
+      console.log("[Daemons] No matching GradleDaemon or KotlinCompileDaemon processes found.");
+    } else {
+      for (const line of out.split(/\r?\n/)) {
+        console.log(`[Daemons] ${line}`);
+      }
+    }
+    return;
+  }
+
+  const ps = spawnSync("ps", ["-ax", "-o", "pid=,command="], { encoding: "utf8" });
+  if (ps.status !== 0) {
+    console.warn(
+      `[Daemons] Failed to list processes via ps: ${(ps.stderr || "").trim() || `exit ${ps.status}`}`,
+    );
+    return;
+  }
+  const matched = [];
+  for (const line of (ps.stdout || "").split(/\r?\n/)) {
+    const match = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const cmd = match[2];
+    const exe = cmd.split(/\s+/)[0] || "";
+    if (pid === process.pid || !/(?:^|\/)java$/.test(exe)) continue;
+    if (targets.some((t) => cmd.includes(t))) {
+      matched.push(pid);
+    }
+  }
+  if (matched.length === 0) {
+    console.log("[Daemons] No matching GradleDaemon or KotlinCompileDaemon processes found.");
+    return;
+  }
+  for (const pid of matched) {
+    try {
+      process.kill(pid, "SIGTERM");
+      console.log(`[Daemons] STOPPED ${pid}`);
+    } catch (error) {
+      console.warn(`[Daemons] FAILED ${pid} ${error.message}`);
+    }
+  }
+}
+
 async function cmdSyncKeystore() {
   const fpMod = requireModule("./lib/fingerprint.cjs", "android-cli");
   const projectRoot = process.cwd();
@@ -1037,6 +1146,7 @@ Commands:
   bench           Run physical-device cold-start TTID, gfxinfo & meminfo benchmarks (--runs <n>, -d <serial>, --skip-gfx, --json)
   wifi            Connect Android device over Wi-Fi mDNS or USB tcpip 5555 (--run)
   clean           Purge .cxx and android/build intermediates preserving expo-prebuilt-natives (--all, --purge-cache)
+  stop-daemons    Stop Gradle daemons via gradlew --stop (--all also stops lingering GradleDaemon / KotlinCompileDaemon Java processes)
   sync-keystore   Byte-compared sync of shared debug.keystore & google-services.json
   precommit       Run multi-PM parallelized pre-commit checks (--dry-run, --skip, --only)
   design          Compile & contrast-check DESIGN.md tokens (--target, --check, --json)
@@ -1127,6 +1237,9 @@ async function main() {
       break;
     case "clean":
       await cmdClean(parsed);
+      break;
+    case "stop-daemons":
+      await cmdStopDaemons(parsed);
       break;
     case "sync-keystore":
       await cmdSyncKeystore();

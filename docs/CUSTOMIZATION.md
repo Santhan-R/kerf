@@ -49,8 +49,10 @@ To customize Gradle, CMake, size optimization, multi-environment flavors (`dev`/
         "./tools/kerf/app.plugin.cjs",
         {
           "gradle": {
-            "jvmArgs": "-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC",
-            "kotlinDaemonJvmArgs": "-Xmx3g",
+            "jvmArgs": "-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
+            "kotlinDaemonJvmArgs": "-Xmx2g -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
+            "daemonIdleTimeoutMs": 600000,
+            "kotlinDaemonIdleTimeoutSec": 600,
             "enableConfigCache": "auto",
             "disableUnusedBuildFeatures": true
           },

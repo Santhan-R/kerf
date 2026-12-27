@@ -15,11 +15,29 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const DEFAULT_GRADLE_JVM_ARGS = "-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC";
-const DEFAULT_KOTLIN_DAEMON_JVM_ARGS = "-Xmx2g";
+const DEFAULT_GRADLE_JVM_ARGS =
+  "-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
+const DEFAULT_KOTLIN_DAEMON_JVM_ARGS =
+  "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
+const DEFAULT_DAEMON_IDLE_TIMEOUT_MS = 600000;
+const DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC = 600;
 const DEPRECATED_GRADLE_PROPERTIES = [
   "org.gradle.configuration-cache.warn-on-ignored-problems",
+  "kotlin.daemon.jvm.options",
 ];
+
+function fallbackBuildEffectiveGradleJvmArgs(jvmArgs, kotlinIdleTimeoutSec) {
+  const base = String(jvmArgs || DEFAULT_GRADLE_JVM_ARGS).trim();
+  if (
+    typeof kotlinIdleTimeoutSec === "number" &&
+    Number.isFinite(kotlinIdleTimeoutSec) &&
+    kotlinIdleTimeoutSec > 0 &&
+    !base.includes("-Dkotlin.daemon.jvm.options=")
+  ) {
+    return `${base} -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=${Math.round(kotlinIdleTimeoutSec)},shutdownDelayMilliseconds=1000`;
+  }
+  return base;
+}
 
 function safeRequirePlugin(pluginDir, filename) {
   const fullPath = path.join(pluginDir, filename);
@@ -121,18 +139,42 @@ function applyGradleNativePatches(projectRoot = process.cwd(), options = {}) {
 
     if (gradlePerf) {
       const gradleOpts = config.gradle || {};
-      const jvmArgs = gradleOpts.jvmArgs || DEFAULT_GRADLE_JVM_ARGS;
-      const kotlinDaemonJvmArgs = gradleOpts.kotlinDaemonJvmArgs || DEFAULT_KOTLIN_DAEMON_JVM_ARGS;
+      const defaultGradleJvmArgs = gradlePerf.DEFAULT_GRADLE_JVM_ARGS || DEFAULT_GRADLE_JVM_ARGS;
+      const defaultKotlinJvmArgs =
+        gradlePerf.DEFAULT_KOTLIN_DAEMON_JVM_ARGS || DEFAULT_KOTLIN_DAEMON_JVM_ARGS;
+      const defaultIdleTimeoutMs =
+        gradlePerf.DEFAULT_DAEMON_IDLE_TIMEOUT_MS ?? DEFAULT_DAEMON_IDLE_TIMEOUT_MS;
+      const defaultKotlinIdleTimeoutSec =
+        gradlePerf.DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC ?? DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC;
+      const deprecatedProps = Array.isArray(gradlePerf.DEPRECATED_PROPERTIES)
+        ? gradlePerf.DEPRECATED_PROPERTIES
+        : DEPRECATED_GRADLE_PROPERTIES;
+      const buildJvmArgs =
+        typeof gradlePerf.buildEffectiveGradleJvmArgs === "function"
+          ? gradlePerf.buildEffectiveGradleJvmArgs
+          : fallbackBuildEffectiveGradleJvmArgs;
+
+      const jvmArgs = gradleOpts.jvmArgs || defaultGradleJvmArgs;
+      const kotlinDaemonJvmArgs = gradleOpts.kotlinDaemonJvmArgs || defaultKotlinJvmArgs;
+      const daemonIdleTimeoutMs =
+        gradleOpts.daemonIdleTimeoutMs === undefined
+          ? defaultIdleTimeoutMs
+          : gradleOpts.daemonIdleTimeoutMs;
+      const kotlinIdleTimeoutSec =
+        gradleOpts.kotlinDaemonIdleTimeoutSec === undefined
+          ? defaultKotlinIdleTimeoutSec
+          : gradleOpts.kotlinDaemonIdleTimeoutSec;
+      const effectiveJvmArgs = buildJvmArgs(jvmArgs, kotlinIdleTimeoutSec);
       const disableUnusedBuildFeatures = gradleOpts.disableUnusedBuildFeatures !== false;
       const configCache =
         typeof gradlePerf.resolveConfigCacheSetting === "function"
           ? gradlePerf.resolveConfigCacheSetting(gradleOpts.enableConfigCache ?? "auto")
           : { enabled: true, problemsMode: "warn" };
 
-      removeKeys.push(...DEPRECATED_GRADLE_PROPERTIES);
+      removeKeys.push(...deprecatedProps);
       entries.push(
-        ["org.gradle.jvmargs", jvmArgs],
-        ["kotlin.daemon.jvm.options", kotlinDaemonJvmArgs],
+        ["org.gradle.jvmargs", effectiveJvmArgs],
+        ["kotlin.daemon.jvmargs", kotlinDaemonJvmArgs],
         ["org.gradle.parallel", "true"],
         ["org.gradle.caching", "true"],
         ["org.gradle.vfs.watch", "true"],
@@ -141,6 +183,14 @@ function applyGradleNativePatches(projectRoot = process.cwd(), options = {}) {
         ["android.nonTransitiveRClass", "true"],
         ["org.gradle.configuration-cache", configCache.enabled ? "true" : "false"],
       );
+
+      if (
+        typeof daemonIdleTimeoutMs === "number" &&
+        Number.isFinite(daemonIdleTimeoutMs) &&
+        daemonIdleTimeoutMs > 0
+      ) {
+        entries.push(["org.gradle.daemon.idletimeout", String(Math.round(daemonIdleTimeoutMs))]);
+      }
 
       if (disableUnusedBuildFeatures) {
         entries.push(

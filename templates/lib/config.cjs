@@ -28,8 +28,10 @@ const DEFAULT_FLAVORS = {
 
 const DEFAULT_OPTIONS = {
   gradle: {
-    jvmArgs: "-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC",
-    kotlinDaemonJvmArgs: "-Xmx2g",
+    jvmArgs: "-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
+    kotlinDaemonJvmArgs: "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
+    daemonIdleTimeoutMs: 600000,
+    kotlinDaemonIdleTimeoutSec: 600,
     enableConfigCache: "auto",
     disableUnusedBuildFeatures: true,
   },

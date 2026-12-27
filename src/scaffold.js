@@ -376,6 +376,7 @@ function wirePackageJsonScripts(
     desired["build:apk"] = `${invoke} apk`;
     desired["build:dev-apk"] = `${invoke} dev-apk`;
     desired["clean:native"] = `${invoke} clean`;
+    desired["android:stop-daemons"] = `${invoke} stop-daemons`;
   }
   if (modules.includes("hygiene")) {
     desired["android:check"] = `${invoke} check`;

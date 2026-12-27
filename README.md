@@ -193,6 +193,7 @@ bun run design:test                   # Run design-kit check.test.cjs perf-gate 
 bun run precommit                     # Parallelized multi-PM pre-commit pipeline
 bun run skills:verify                 # Verify local agent skills against skills-lock.json
 bun run clean:native                  # Reclaim build artifacts while preserving prebuilts & ccache
+bun run android:stop-daemons          # Stop Gradle daemons (--all for lingering Gradle/Kotlin daemons)
 ```
 
 ## Backward Compatibility

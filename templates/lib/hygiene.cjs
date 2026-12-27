@@ -246,14 +246,14 @@ function collectAppJsonAssetPaths(projectRoot) {
   return refs;
 }
 
-function extractBalancedBody(content, openBraceIdx) {
+function extractBalancedDelimited(content, openIdx, openChar, closeChar) {
   let depth = 0;
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
   let escaped = false;
 
-  for (let i = openBraceIdx; i < content.length; i += 1) {
+  for (let i = openIdx; i < content.length; i += 1) {
     const ch = content[i];
     if (escaped) {
       escaped = false;
@@ -277,15 +277,79 @@ function extractBalancedBody(content, openBraceIdx) {
     }
     if (inSingle || inDouble || inTemplate) continue;
 
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) {
-        return content.slice(openBraceIdx, i + 1);
+        return content.slice(openIdx, i + 1);
       }
     }
   }
   return "";
+}
+
+function extractBalancedBody(content, openBraceIdx) {
+  return extractBalancedDelimited(content, openBraceIdx, "{", "}");
+}
+
+function hasRootStatusBar(projectRoot, srcDir) {
+  for (const name of ["_layout.tsx", "_layout.jsx", "_layout.ts", "_layout.js"]) {
+    const p = path.join(projectRoot, srcDir || "src", "app", name);
+    if (fs.existsSync(p)) {
+      const text = fs.readFileSync(p, "utf8");
+      if (/<StatusBar\b/.test(text)) return true;
+    }
+  }
+  return false;
+}
+
+function checkZustandSelectors(relFile, content, findings) {
+  const storeCallRegex = /\buse[A-Z][A-Za-z0-9_]*Store\s*\(/g;
+  let match;
+  while ((match = storeCallRegex.exec(content)) !== null) {
+    // Skip React.useSyncExternalStore
+    if (/useSyncExternalStore\s*\($/.test(match[0])) continue;
+    const openParenIdx = match.index + match[0].length - 1;
+    const argExpr = extractBalancedDelimited(content, openParenIdx, "(", ")");
+    if (!argExpr || !/=>/.test(argExpr) || /\buseShallow\s*\(/.test(argExpr)) continue;
+
+    const unstableMatch = argExpr.match(/(?:\?\?|\|\|)\s*(?:\[\s*\]|\{\s*\})|\.(?:filter|map)\s*\(/);
+    if (!unstableMatch) continue;
+
+    const line = lineNumberAt(content, match.index);
+    if (isWaived(content, line, "zustand-unstable-selector")) continue;
+    findings.push({
+      rule: "zustand-unstable-selector",
+      severity: "critical-warn",
+      file: relFile,
+      line,
+      message: `Zustand selector allocates a new reference (${unstableMatch[0].trim()}), risking infinite re-renders or per-update GC churn.`,
+      fix: "Hoist a module-level EMPTY_* constant for fallbacks, precompute scalar counts in store actions, or wrap with `useShallow`.",
+    });
+  }
+}
+
+function checkRedundantStatusBar(relFile, content, rootHasStatusBar, findings) {
+  if (!rootHasStatusBar) return;
+  if (/(?:^|\/)app\/_layout\.(?:tsx|jsx|ts|js)$/.test(relFile)) return;
+  if (!(relFile.endsWith(".tsx") || relFile.endsWith(".jsx"))) return;
+
+  const statusBarRegex =
+    /<StatusBar\b[^>]*\bstyle\s*=\s*(?:\{[^}]*\?[^}]*(?:["']light["'][^}]*["']dark["']|["']dark["'][^}]*["']light["'])[^}]*\}|["']auto["'])/g;
+  let match;
+  while ((match = statusBarRegex.exec(content)) !== null) {
+    const line = lineNumberAt(content, match.index);
+    if (isWaived(content, line, "redundant-theme-status-bar")) continue;
+    findings.push({
+      rule: "redundant-theme-status-bar",
+      severity: "critical-warn",
+      file: relFile,
+      line,
+      message:
+        "Redundant theme-following <StatusBar> outside root _layout.tsx adds duplicate focus/theme listeners.",
+      fix: "Remove this <StatusBar> and rely on the root _layout.tsx <StatusBar> (hardcoded overrides like `style=\"light\"` over dark hero images remain allowed).",
+    });
+  }
 }
 
 function checkLayoutRootHooks(relFile, content, findings) {
@@ -318,7 +382,7 @@ function checkLayoutRootHooks(relFile, content, findings) {
   }
 }
 
-function checkSourceFile(projectRoot, filePath, config, findings) {
+function checkSourceFile(projectRoot, filePath, config, findings, context = {}) {
   const relFile = toRel(projectRoot, filePath);
   const content = fs.readFileSync(filePath, "utf8");
 
@@ -424,6 +488,12 @@ function checkSourceFile(projectRoot, filePath, config, findings) {
       });
     }
   }
+
+  // 6. zustand-unstable-selector (Critical Warning)
+  checkZustandSelectors(relFile, content, findings);
+
+  // 7. redundant-theme-status-bar (Critical Warning)
+  checkRedundantStatusBar(relFile, content, Boolean(context.rootHasStatusBar), findings);
 }
 
 function checkAssets(projectRoot, config, findings) {
@@ -569,11 +639,12 @@ function runHygieneCheck(
   const findings = [];
 
   const srcRoot = path.join(projectRoot, config.srcDir || "src");
+  const rootHasStatusBar = hasRootStatusBar(projectRoot, config.srcDir);
   const sourceFiles = walkFiles(srcRoot, (fp) =>
     CODE_EXTENSIONS.has(path.extname(fp).toLowerCase()),
   );
   for (const fp of sourceFiles) {
-    checkSourceFile(projectRoot, fp, config, findings);
+    checkSourceFile(projectRoot, fp, config, findings, { rootHasStatusBar });
   }
 
   checkAssets(projectRoot, config, findings);

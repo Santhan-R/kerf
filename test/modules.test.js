@@ -39,6 +39,7 @@ function writeSyntheticAndroidTree(root) {
     path.join(androidDir, "gradle.properties"),
     [
       "org.gradle.jvmargs=-Xmx1g",
+      "kotlin.daemon.jvm.options=-Xmx2g",
       "org.gradle.configuration-cache.warn-on-ignored-problems=true",
       "android.useAndroidX=true",
       "",
@@ -182,6 +183,23 @@ test("ensureUncompressedJniPackaging handles packagingOptions, AGP 8+ packaging,
   assert.match(agp8NoJniOnce, /jniLibs \{/);
   assert.match(agp8NoJniOnce, /useLegacyPackaging = false \/\/ @kerf-16kb-uncompressed-jni/);
   assert.equal(ensureUncompressedJniPackaging(agp8NoJniOnce), agp8NoJniOnce);
+
+  // Expo SDK 58+ `findProperty('expo.useLegacyPackaging')` must not be corrupted by regex
+  const expoSdk58 = [
+    "android {",
+    "    packagingOptions {",
+    "        jniLibs {",
+    "            def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'",
+    "            useLegacyPackaging enableLegacyPackaging.toBoolean()",
+    "        }",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+  const expoSdk58Once = ensureUncompressedJniPackaging(expoSdk58);
+  assert.match(expoSdk58Once, /findProperty\('expo\.useLegacyPackaging'\) \?: 'false'/);
+  assert.match(expoSdk58Once, /^\s+useLegacyPackaging = false \/\/ @kerf-16kb-uncompressed-jni$/m);
+  assert.equal(ensureUncompressedJniPackaging(expoSdk58Once), expoSdk58Once);
 });
 
 test("gradle-native.cjs dry-run writes nothing, patches cleanly, and is strictly idempotent", () => {
@@ -228,6 +246,10 @@ test("gradle-native.cjs dry-run writes nothing, patches cleanly, and is strictly
     assert.ok(first.appliedPlugins.includes("shared-keystore"));
 
     const nextProps = fs.readFileSync(path.join(androidDir, "gradle.properties"), "utf8");
+    assert.match(nextProps, /^org\.gradle\.jvmargs=.*-XX:\+UseG1GC.*-XX:G1PeriodicGCInterval=60000.*-XX:\+G1PeriodicGCInvokesConcurrent.*-Dkotlin\.daemon\.jvm\.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000$/m);
+    assert.match(nextProps, /^kotlin\.daemon\.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:\+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:\+G1PeriodicGCInvokesConcurrent$/m);
+    assert.match(nextProps, /^org\.gradle\.daemon\.idletimeout=600000$/m);
+    assert.doesNotMatch(nextProps, /^kotlin\.daemon\.jvm\.options=/m);
     assert.match(nextProps, /org\.gradle\.parallel=true/);
     assert.match(nextProps, /android\.useAndroidX=true/);
     assert.match(nextProps, /android\.enableShrinkResourcesInReleaseBuilds=true/);

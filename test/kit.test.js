@@ -25,7 +25,16 @@ const { detectPackageManager, getRunScriptPrefix, getExecSpec } = require("../te
 const { buildCcacheEnv } = require("../templates/lib/tools.cjs");
 const { buildDevClientUrl } = require("../templates/lib/adb.cjs");
 const { saveApkToCache, getApkCacheStats } = require("../templates/lib/cache.cjs");
-const { patchProvidersExec } = require("../templates/plugin/gradle-perf.cjs");
+const {
+  DEFAULT_GRADLE_JVM_ARGS,
+  DEFAULT_KOTLIN_DAEMON_JVM_ARGS,
+  DEFAULT_DAEMON_IDLE_TIMEOUT_MS,
+  DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC,
+  DEPRECATED_PROPERTIES,
+  buildEffectiveGradleJvmArgs,
+  withGradlePerf,
+  patchProvidersExec,
+} = require("../templates/plugin/gradle-perf.cjs");
 const { upsertCmakeBlock, upsertAppCmakeBlock } = require("../templates/plugin/cmake-cache.cjs");
 const {
   upsertResourceConfigs,
@@ -95,6 +104,7 @@ test("initProject scaffolds .cjs modules into ESM (type:module) repo and wires a
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /\bmenu\b/);
     assert.match(run.stdout, /--aab/);
+    assert.match(run.stdout, /\bstop-daemons\b/);
     assert.match(run.stdout, /\bdesign\b/);
     assert.match(run.stdout, /\bprecommit\b/);
     assert.match(run.stdout, /\bskills\b/);
@@ -189,6 +199,61 @@ test("APK cache enforces per-bucket cap and LRU eviction", () => {
     else process.env.EAK_APK_CACHE_MAX_PER_KEY = prevMaxPerKey;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("gradle-perf defaults, buildEffectiveGradleJvmArgs, and withGradlePerf prevent daemon RAM hoarding", () => {
+  assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:\+UseG1GC/);
+  assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:G1PeriodicGCInterval=60000/);
+  assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:\+G1PeriodicGCInvokesConcurrent/);
+  assert.match(DEFAULT_KOTLIN_DAEMON_JVM_ARGS, /-Xmx1536m/);
+  assert.match(DEFAULT_KOTLIN_DAEMON_JVM_ARGS, /-XX:\+UseG1GC/);
+  assert.equal(DEFAULT_DAEMON_IDLE_TIMEOUT_MS, 600000);
+  assert.equal(DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC, 600);
+  assert.ok(DEPRECATED_PROPERTIES.includes("kotlin.daemon.jvm.options"));
+
+  const effective = buildEffectiveGradleJvmArgs("-Xmx3g", 600);
+  assert.equal(
+    effective,
+    "-Xmx3g -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000",
+  );
+  // Idempotent / no duplicate flag when already present
+  assert.equal(buildEffectiveGradleJvmArgs(effective, 300), effective);
+  // Non-positive or invalid idle timeout leaves jvmArgs unchanged
+  assert.equal(buildEffectiveGradleJvmArgs("-Xmx3g", 0), "-Xmx3g");
+  assert.equal(buildEffectiveGradleJvmArgs("-Xmx3g", null), "-Xmx3g");
+
+  const opts = resolvePluginOptions();
+  assert.equal(opts.gradle.jvmArgs, DEFAULT_GRADLE_JVM_ARGS);
+  assert.equal(opts.gradle.kotlinDaemonJvmArgs, DEFAULT_KOTLIN_DAEMON_JVM_ARGS);
+  assert.equal(opts.gradle.daemonIdleTimeoutMs, 600000);
+  assert.equal(opts.gradle.kotlinDaemonIdleTimeoutSec, 600);
+
+  const Module = require("node:module");
+  const origLoad = Module._load;
+  const props = [{ type: "property", key: "kotlin.daemon.jvm.options", value: "-Xmx2g" }];
+  const fakeConfigPlugins = {
+    withGradleProperties: (cfg, fn) => fn({ ...cfg, modResults: props }),
+    withAppBuildGradle: (cfg) => cfg,
+    withProjectBuildGradle: (cfg) => cfg,
+  };
+  try {
+    Module._load = function (request) {
+      if (request === "expo/config-plugins") return fakeConfigPlugins;
+      return origLoad.apply(this, arguments);
+    };
+    withGradlePerf({ name: "Demo" }, {});
+  } finally {
+    Module._load = origLoad;
+  }
+  const propMap = Object.fromEntries(props.map((p) => [p.key, p.value]));
+  assert.equal(propMap["kotlin.daemon.jvm.options"], undefined);
+  assert.equal(propMap["kotlin.daemon.jvmargs"], DEFAULT_KOTLIN_DAEMON_JVM_ARGS);
+  assert.equal(propMap["org.gradle.daemon.idletimeout"], "600000");
+  assert.match(
+    propMap["org.gradle.jvmargs"],
+    /-Dkotlin\.daemon\.jvm\.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000/,
+  );
+  assert.match(propMap["org.gradle.jvmargs"], /-XX:\+UseG1GC/);
 });
 
 test("config, pm, gradle-perf, cmake-cache, and task-runner templates work cleanly", () => {
@@ -399,6 +464,39 @@ test("hygiene checker distinguishes hard errors vs strict critical warnings and 
 
     const strictAfter = runHygieneCheck(dir, { strict: true, config: { validator: "zod/mini" } });
     assert.equal(strictAfter.passed, false);
+
+    // New perf rules: unstable Zustand selectors + redundant theme-following StatusBar
+    fs.writeFileSync(
+      path.join(dir, "src", "app", "_layout.tsx"),
+      [
+        'import { Stack } from "expo-router";',
+        'import { StatusBar } from "expo-status-bar";',
+        "export default function RootLayout() {",
+        '  return <><StatusBar style="dark" /><Stack /></>;',
+        "}",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(dir, "src", "screen.tsx"),
+      [
+        'import { StatusBar } from "expo-status-bar";',
+        "export function Screen({ isDark }: { isDark: boolean }) {",
+        "  const msgs = useChatStore((s) => s.byId['1'] ?? []);",
+        "  const unread = useNotifStore((s) => s.items.filter((i) => !i.read).length);",
+        '  const safe = useChatStore((s) => s.byId["1"] ?? EMPTY);',
+        '  return <><StatusBar style={isDark ? "light" : "dark"} /><StatusBar style="light" /></>;',
+        "}",
+      ].join("\n"),
+    );
+    const perfReport = runHygieneCheck(dir, { strict: true, config: { validator: "zod/mini" } });
+    const zustandFindings = perfReport.criticalWarnings.filter(
+      (w) => w.rule === "zustand-unstable-selector",
+    );
+    const statusBarFindings = perfReport.criticalWarnings.filter(
+      (w) => w.rule === "redundant-theme-status-bar",
+    );
+    assert.equal(zustandFindings.length, 2);
+    assert.equal(statusBarFindings.length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -537,6 +635,8 @@ test("detectProjectEnvironment and initProject persist preferences and wire new 
 
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     assert.ok(pkg.scripts["android:open"]);
+    assert.ok(pkg.scripts["android:stop-daemons"]);
+    assert.equal(pkg.scripts["android:stop-daemons"], "bun --no-env-file ./tools/kerf/cli.cjs stop-daemons");
     assert.ok(pkg.scripts["android:check"]);
     assert.ok(pkg.scripts["android:check:strict"]);
     assert.ok(pkg.scripts["android:audit"]);
@@ -622,6 +722,7 @@ test("initProject preset web copies zero Android/Expo files and runs CLI in ESM 
     assert.equal(pkg.scripts.menu, "node ./tools/kerf/cli.cjs menu");
     assert.equal(pkg.scripts.s, "node ./tools/kerf/cli.cjs menu");
     assert.equal(pkg.scripts.android, undefined);
+    assert.equal(pkg.scripts["android:stop-daemons"], undefined);
     assert.equal(pkg.scripts["build:apk"], undefined);
 
     const doctor = spawnSync(process.execPath, [path.join(dir, "tools/kerf/cli.cjs"), "doctor"], {
@@ -672,6 +773,7 @@ test("initProject preset native-android omits Expo/Babel/Metro and does not touc
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     assert.equal(pkg.scripts["android:patch"], "node ./tools/kerf/cli.cjs gradle-patch");
     assert.equal(pkg.scripts["android:doctor"], "node ./tools/kerf/cli.cjs doctor");
+    assert.equal(pkg.scripts["android:stop-daemons"], "node ./tools/kerf/cli.cjs stop-daemons");
     assert.equal(pkg.scripts["design:sync"], undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -787,13 +889,17 @@ test("initProject preset expo-mobile wires app.plugin.cjs with 16KB plugin and a
     }
 
     // All 6 plugins registered their modifiers:
-    // gradle-perf (1 props, 1 app), cmake-cache (1 proj, 1 app), page-size-16k (1 proj, 1 app),
-    // product-flavors (1 app, 1 manifest), shared-keystore (1 dangerous), size-opt (1 props, 1 app, 1 dangerous)
+    // gradle-perf (1 props, 1 app, 1 proj), cmake-cache (1 proj, 1 app), page-size-16k (1 proj, 1 app),
+    // product-flavors (1 app, 1 manifest), shared-keystore (1 dangerous), size-opt (1 props, 1 app, 1 dangerous/finalized)
     assert.equal(modCalls.filter((c) => c === "withGradleProperties").length, 2);
-    assert.equal(modCalls.filter((c) => c === "withProjectBuildGradle").length, 2);
+    assert.equal(modCalls.filter((c) => c === "withProjectBuildGradle").length, 3);
     assert.equal(modCalls.filter((c) => c === "withAppBuildGradle").length, 5);
     assert.equal(modCalls.filter((c) => c === "withAndroidManifest").length, 1);
     assert.equal(modCalls.filter((c) => c === "withDangerousMod:android").length, 2);
+    assert.ok(
+      capturedProjectGradle.some((c) => c.includes("@kerf-rn-dir-ext")),
+      "gradle-perf.cjs REACT_NATIVE_NODE_MODULES_DIR patch must be invoked by withKerf",
+    );
     assert.ok(
       capturedProjectGradle.some((c) => c.includes("@kerf-16kb-page-size-start")),
       "page-size-16k.cjs project Gradle patch must be invoked by withKerf",

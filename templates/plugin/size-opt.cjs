@@ -237,6 +237,7 @@ function withSizeOptimization(config, options = {}) {
   const {
     withAppBuildGradle,
     withDangerousMod,
+    withFinalizedMod,
     withGradleProperties,
   } = require("expo/config-plugins");
 
@@ -280,7 +281,11 @@ function withSizeOptimization(config, options = {}) {
     return configWithGradle;
   });
 
-  config = withDangerousMod(config, [
+  // Use withFinalizedMod so drawable optimization runs AFTER expo-splash-screen and
+  // withAndroidIcons finish writing splashscreen_logo.png / ic_launcher*.webp (avoiding
+  // duplicate .png + .webp resources on prebuild).
+  const withPostMod = typeof withFinalizedMod === "function" ? withFinalizedMod : withDangerousMod;
+  config = withPostMod(config, [
     "android",
     (configWithMod) => {
       const androidRoot = configWithMod.modRequest.platformProjectRoot;

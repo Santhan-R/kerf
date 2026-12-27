@@ -42,6 +42,13 @@
    - Accessible roles and labels for icon-only controls and status icon/text pairs.
 6. **Keep the Design Studio sandbox current.**
    - Register every new shared primitive and state variant in the [Design Studio](../design-studio.md) screen as you build it.
+7. **Apply React Native runtime & typography hygiene.**
+   - **Precompute scaled typography presets** at module scope (`TYPE_BY_PRESET[preset]`) instead of calling `useMemo` per component inside `useDesignType()`, giving every screen O(1) referentially stable font tokens.
+   - **Isolate text composers from message/feed lists** with `React.memo` (`MessageList` + `ChatComposer`) so typing in a `TextInput` never re-renders list rows or images.
+   - **Keep Zustand selectors allocation-free**: hoist module-level `EMPTY_*` fallback constants (never `?? []` inside selectors) and precompute scalar badge counts (`unreadCount`) inside store actions instead of `.filter(...).length` on every render.
+   - **Hoist static TanStack Query keys** (`const LEADS_QUERY_KEY = [...] as const`) and virtualize growing feeds/inboxes with `@shopify/flash-list` (`FlashList`).
+   - **Render one theme-following `<StatusBar>` in root `_layout.tsx`** (reserve screen-level `<StatusBar style="light" />` strictly for dark full-bleed photography headers).
+   - **Prevent Android Fabric display-font clipping**: on centered custom serif/display wordmarks, use `width: "100%", textAlign: "center"`, conservative negative tracking (`letterSpacing >= -0.2`), and horizontal padding (`>= 10`).
 
 ## Anti-Slop Checks
 

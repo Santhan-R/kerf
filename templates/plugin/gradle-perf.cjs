@@ -7,7 +7,29 @@
  * `["node", ...].execute(null, rootDir).text.trim()` calls to `providers.exec`.
  */
 
-const DEPRECATED_PROPERTIES = ["org.gradle.configuration-cache.warn-on-ignored-problems"];
+const DEFAULT_GRADLE_JVM_ARGS =
+  "-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
+const DEFAULT_KOTLIN_DAEMON_JVM_ARGS =
+  "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
+const DEFAULT_DAEMON_IDLE_TIMEOUT_MS = 600000;
+const DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC = 600;
+const DEPRECATED_PROPERTIES = [
+  "org.gradle.configuration-cache.warn-on-ignored-problems",
+  "kotlin.daemon.jvm.options",
+];
+
+function buildEffectiveGradleJvmArgs(jvmArgs, kotlinIdleTimeoutSec) {
+  const base = String(jvmArgs || DEFAULT_GRADLE_JVM_ARGS).trim();
+  if (
+    typeof kotlinIdleTimeoutSec === "number" &&
+    Number.isFinite(kotlinIdleTimeoutSec) &&
+    kotlinIdleTimeoutSec > 0 &&
+    !base.includes("-Dkotlin.daemon.jvm.options=")
+  ) {
+    return `${base} -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=${Math.round(kotlinIdleTimeoutSec)},shutdownDelayMilliseconds=1000`;
+  }
+  return base;
+}
 
 function setGradleProperty(properties, key, value) {
   const existing = properties.find((item) => item.type === "property" && item.key === key);
@@ -87,11 +109,42 @@ function patchProvidersExec(gradleContents) {
   return output;
 }
 
+const RN_DIR_EXT_MARKER = "// @kerf-rn-dir-ext";
+
+function upsertProjectRnDirExt(projectGradleContents) {
+  if (projectGradleContents.includes(RN_DIR_EXT_MARKER) || /\bREACT_NATIVE_NODE_MODULES_DIR\b/.test(projectGradleContents)) {
+    return projectGradleContents;
+  }
+  const block = [
+    RN_DIR_EXT_MARKER,
+    "allprojects {",
+    "  def localRnDir = new File(rootDir.parentFile, 'node_modules/react-native')",
+    "  ext.REACT_NATIVE_NODE_MODULES_DIR = localRnDir.exists()",
+    "    ? localRnDir.getAbsoluteFile()",
+    "    : new File(providers.exec { workingDir(rootDir); commandLine('node', '--print', \"require.resolve('react-native/package.json')\") }.standardOutput.asText.get().trim()).getParentFile().getAbsoluteFile()",
+    "}",
+  ].join("\n");
+  return `${projectGradleContents.trimEnd()}\n\n${block}\n`;
+}
+
 function withGradlePerf(config, options = {}) {
-  const { withGradleProperties, withAppBuildGradle } = require("expo/config-plugins");
+  const {
+    withGradleProperties,
+    withAppBuildGradle,
+    withProjectBuildGradle,
+  } = require("expo/config-plugins");
   const gradleOpts = options.gradle || {};
-  const jvmArgs = gradleOpts.jvmArgs || "-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC";
-  const kotlinDaemonJvmArgs = gradleOpts.kotlinDaemonJvmArgs || "-Xmx2g";
+  const jvmArgs = gradleOpts.jvmArgs || DEFAULT_GRADLE_JVM_ARGS;
+  const kotlinDaemonJvmArgs = gradleOpts.kotlinDaemonJvmArgs || DEFAULT_KOTLIN_DAEMON_JVM_ARGS;
+  const daemonIdleTimeoutMs =
+    gradleOpts.daemonIdleTimeoutMs === undefined
+      ? DEFAULT_DAEMON_IDLE_TIMEOUT_MS
+      : gradleOpts.daemonIdleTimeoutMs;
+  const kotlinIdleTimeoutSec =
+    gradleOpts.kotlinDaemonIdleTimeoutSec === undefined
+      ? DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC
+      : gradleOpts.kotlinDaemonIdleTimeoutSec;
+  const effectiveJvmArgs = buildEffectiveGradleJvmArgs(jvmArgs, kotlinIdleTimeoutSec);
   const disableUnusedBuildFeatures = gradleOpts.disableUnusedBuildFeatures !== false;
   const configCache = resolveConfigCacheSetting(gradleOpts.enableConfigCache ?? "auto");
 
@@ -102,8 +155,8 @@ function withGradlePerf(config, options = {}) {
     }
 
     const entries = [
-      ["org.gradle.jvmargs", jvmArgs],
-      ["kotlin.daemon.jvm.options", kotlinDaemonJvmArgs],
+      ["org.gradle.jvmargs", effectiveJvmArgs],
+      ["kotlin.daemon.jvmargs", kotlinDaemonJvmArgs],
       ["org.gradle.parallel", "true"],
       ["org.gradle.caching", "true"],
       ["org.gradle.vfs.watch", "true"],
@@ -112,6 +165,14 @@ function withGradlePerf(config, options = {}) {
       ["android.nonTransitiveRClass", "true"],
       ["org.gradle.configuration-cache", configCache.enabled ? "true" : "false"],
     ];
+
+    if (
+      typeof daemonIdleTimeoutMs === "number" &&
+      Number.isFinite(daemonIdleTimeoutMs) &&
+      daemonIdleTimeoutMs > 0
+    ) {
+      entries.push(["org.gradle.daemon.idletimeout", String(Math.round(daemonIdleTimeoutMs))]);
+    }
 
     if (disableUnusedBuildFeatures) {
       entries.push(
@@ -143,11 +204,27 @@ function withGradlePerf(config, options = {}) {
     return configWithGradle;
   });
 
+  config = withProjectBuildGradle(config, (configWithGradle) => {
+    if (configWithGradle.modResults.language === "groovy") {
+      configWithGradle.modResults.contents = upsertProjectRnDirExt(
+        configWithGradle.modResults.contents,
+      );
+    }
+    return configWithGradle;
+  });
+
   return config;
 }
 
 module.exports = {
+  DEFAULT_GRADLE_JVM_ARGS,
+  DEFAULT_KOTLIN_DAEMON_JVM_ARGS,
+  DEFAULT_DAEMON_IDLE_TIMEOUT_MS,
+  DEFAULT_KOTLIN_IDLE_TIMEOUT_SEC,
+  DEPRECATED_PROPERTIES,
+  buildEffectiveGradleJvmArgs,
   withGradlePerf,
   patchProvidersExec,
+  upsertProjectRnDirExt,
   resolveConfigCacheSetting,
 };
