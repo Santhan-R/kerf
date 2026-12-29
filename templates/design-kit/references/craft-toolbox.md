@@ -25,7 +25,10 @@ All primary recommendations below are free commercial **Fontshare** families (`h
 - **Maple Mono** (`https://github.com/subframe7536/maple-font`) — Rounded monospace typeface with programming ligatures.
 - **0xProto** (`https://github.com/0xType/0xProto`) — High-legibility monospace typeface engineered for dense numeric/code reading.
 
-**Native / mobile reminder:** Always declare `fontAlias` in `DESIGN.md` when native builds load renamed font assets, and enable tabular numerals (`font-variant-numeric: tabular-nums` / `tabular-nums`) for currency, quantities, IDs, and timestamps.
+**Native / mobile font-wiring bridge:** Declaring a Fontshare or Google Font in `DESIGN.md` without bundling or loading the font assets causes iOS/Android to silently fall back to system fonts (`Georgia` / `Roboto` / `SF Pro`). Always:
+1. Install `expo-font` (plus `@expo-google-fonts/<family>` or local `.ttf`/`.otf` files in `assets/fonts/`).
+2. Register bundled font paths in `app.json` under the `expo-font` config plugin (static native embedding — zero flash of unstyled text) or load via `useFonts()` before hiding the splash screen.
+3. Declare `fontAlias` in `DESIGN.md` when native builds load renamed font assets, and enable tabular numerals (`font-variant-numeric: tabular-nums` / `tabular-nums`) for currency, quantities, IDs, and timestamps. `design-tokens/index.cjs` emits an advisory warning on Expo/RN repos when branded fonts are declared with no detected font loader.
 
 ---
 

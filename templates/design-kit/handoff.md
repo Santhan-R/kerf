@@ -33,7 +33,9 @@
 | Enlarged system font scaling | [ ] | [ ] | |
 | Dark mode boundaries without shadows | N/A | [ ] | |
 | Safe areas & open keyboard clearance | [ ] | [ ] | |
-| Reduced motion fallback | [ ] | [ ] | |
+| Branded fonts loaded natively (zero silent fallback) | [ ] | [ ] | |
+| Signature motion, gestures & haptics (interruptible) | [ ] | [ ] | |
+| Reduced motion fallback (`useReducedMotion`) | [ ] | [ ] | |
 
 ## Performance Gate (`check.cjs`)
 

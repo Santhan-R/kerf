@@ -80,6 +80,7 @@ const MODULES = {
       "design-kit/stages/04-verification.md",
       "design-kit/references/resources.md",
       "design-kit/references/craft-toolbox.md",
+      "design-kit/references/mobile-motion-stack.md",
       "design-kit/references/web-inspiration.md",
       "design-kit/references/web-motion-stack.md",
       "design-kit/references/media-3d-stack.md",
@@ -99,10 +100,11 @@ const MODULES = {
     name: "android-cli",
     category: "android",
     description:
-      "ADB device/Wi-Fi workflow, APK LRU disk cache, native prebuild fingerprint, cross-repo portable ccache & CMake/SDK tools",
+      "ADB device/Wi-Fi workflow, persistent JSONL build history, APK LRU disk cache, native prebuild fingerprint, cross-repo portable ccache & CMake/SDK tools",
     dependsOn: ["core"],
     files: [
       "lib/adb.cjs",
+      "lib/build-log.cjs",
       "lib/cache.cjs",
       "lib/fingerprint.cjs",
       "lib/tools.cjs",

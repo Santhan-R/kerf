@@ -85,10 +85,6 @@ function parseArgs(rawArgs) {
   return { flags, values, positionals };
 }
 
-function getGradlew(androidDir) {
-  return process.platform === "win32" ? path.join(androidDir, "gradlew.bat") : "./gradlew";
-}
-
 function formatBytes(bytes) {
   const mb = bytes / (1024 * 1024);
   if (mb >= 1024) {
@@ -166,37 +162,173 @@ function syncKeystoreAndServices(cfg) {
   }
 }
 
-function runGradle(androidDir, args, env) {
-  const tools = requireModule("./lib/tools.cjs", "android-cli");
-  const effectiveArgs = [...args];
-  if (
-    process.platform === "win32" &&
-    tools.isDevDrivePath(androidDir) &&
-    !effectiveArgs.includes("--watch-fs") &&
-    !effectiveArgs.includes("--no-watch-fs")
-  ) {
-    // Gradle's native file watcher throws ERROR_INVALID_FUNCTION (error = 1) on Windows ReFS Dev Drives.
-    effectiveArgs.push("--no-watch-fs");
-  }
+const ALLOWED_TRACE_FIELDS = [
+  "status",
+  "reason",
+  "flavor",
+  "abi",
+  "buildType",
+  "fingerprint",
+  "changed",
+  "cache",
+  "profile",
+  "workers",
+];
 
-  const result =
-    process.platform === "win32"
-      ? spawnSync(
-          process.env.ComSpec || "cmd.exe",
-          ["/d", "/s", "/c", getGradlew(androidDir), ...effectiveArgs],
-          {
-            cwd: androidDir,
-            env,
-            stdio: "inherit",
-          },
-        )
-      : spawnSync("./gradlew", effectiveArgs, {
-          cwd: androidDir,
-          env,
-          stdio: "inherit",
-        });
-  if (result.status !== 0) {
-    process.exit(result.status || 1);
+const NOOP_TRACE = Object.freeze({
+  event() {},
+  finish() {},
+});
+
+let activeTrace = null;
+let bundlerActive = false;
+
+function createBuildTrace(projectRoot, command) {
+  const buildLog = tryRequire("./lib/build-log.cjs");
+  if (!buildLog || typeof buildLog.startBuild !== "function") {
+    return NOOP_TRACE;
+  }
+  try {
+    const trace = buildLog.startBuild(projectRoot, command);
+    if (!trace || typeof trace.event !== "function" || typeof trace.finish !== "function") {
+      return NOOP_TRACE;
+    }
+    return trace;
+  } catch {
+    return NOOP_TRACE;
+  }
+}
+
+function emitTrace(trace, stage, fields = {}) {
+  if (!trace || typeof trace.event !== "function") return;
+  const sanitized = {};
+  for (const key of ALLOWED_TRACE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(fields, key) || fields[key] === undefined) {
+      continue;
+    }
+    if (key === "changed") {
+      if (Array.isArray(fields.changed)) {
+        sanitized.changed = fields.changed
+          .filter((item) => typeof item === "string" && item.trim())
+          .map((item) => item.trim().slice(0, 80))
+          .slice(0, 50);
+      }
+      continue;
+    }
+    if (key === "profile" && typeof fields.profile === "boolean") {
+      sanitized.profile = fields.profile ? "enabled" : "disabled";
+      continue;
+    }
+    sanitized[key] = fields[key];
+  }
+  try {
+    trace.event(stage, sanitized);
+  } catch {
+    // Tracing must never break builds.
+  }
+}
+
+function isKnownFingerprint(fingerprint) {
+  return (
+    typeof fingerprint === "string" &&
+    fingerprint.trim().length > 0 &&
+    fingerprint.trim().toLowerCase() !== "unknown"
+  );
+}
+
+function resolveExpectedSigningIdentity(cfg, cache) {
+  if (!cache || typeof cache.getSigningIdentity !== "function") return null;
+  if (cfg.sharedDebugKeystore) {
+    const sharedPath = path.resolve(cfg.projectRoot, cfg.sharedDebugKeystore);
+    const id = cache.getSigningIdentity(sharedPath);
+    if (id) return id;
+  }
+  const appKeystore = path.join(cfg.projectRoot, "android", "app", "debug.keystore");
+  return cache.getSigningIdentity(appKeystore);
+}
+
+function formatMs(ms) {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+}
+
+function printExplainReport(report) {
+  console.log(`\n=== kerf ${report.command} --explain (read-only) ===`);
+  console.log("  No installs, tool downloads, prebuild, cache touches, or app launches performed.");
+  console.log(`  Action:           ${report.action}`);
+  console.log(`  Reason:           ${report.reason}`);
+  console.log(`  Flavor:           ${report.flavor || "default"}`);
+  console.log(`  Package (appId):  ${report.appId}`);
+  console.log(`  Build variant:    ${report.buildType}`);
+  console.log(`  ABI:              ${report.abi}${report.abiAssumed ? " (assumed)" : ""}`);
+  console.log(`  Fingerprint:      ${report.fingerprint}`);
+  console.log(`  Signing identity: ${report.signingIdentity || "unavailable"}`);
+  console.log(`  Force flags:      ${report.forceFlags.length ? report.forceFlags.join(", ") : "none"}`);
+  if (report.device !== undefined) {
+    console.log(`  Device:           ${report.device}`);
+  }
+  if (report.installedCheck) {
+    console.log(`  Installed check:  ${report.installedCheck}`);
+  }
+  if (report.apkCacheCheck) {
+    console.log(`  APK cache check:  ${report.apkCacheCheck}`);
+  }
+  console.log(`  Tools check:      ${report.toolsCheck}`);
+  console.log(`  Prebuild:         ${report.prebuild}`);
+  if (report.bundleRerun) {
+    console.log(`  JS bundle rerun:  ${report.bundleRerun}`);
+  }
+  if (report.changed && report.changed.length > 0) {
+    console.log(`  Changed sources:  ${report.changed.join(", ")}`);
+  }
+  console.log("  Timings:");
+  for (const [label, ms] of Object.entries(report.timings)) {
+    console.log(`    - ${label}: ${formatMs(ms)}`);
+  }
+  console.log("");
+}
+
+function runGradle(androidDir, args, env, { trace = null, profile = false } = {}) {
+  const tools = requireModule("./lib/tools.cjs", "android-cli");
+  if (typeof tools.runGradleWithDiagnostics !== "function") {
+    throw new Error(
+      "tools.runGradleWithDiagnostics is unavailable. Run `npx kerf update` to update android-cli.",
+    );
+  }
+  const result = tools.runGradleWithDiagnostics({
+    androidDir,
+    args,
+    env,
+    trace,
+    profile: Boolean(profile),
+  });
+
+  if (!result || result.error || result.signal || result.status !== 0) {
+    if (result?.signal === "SIGINT" || result?.signal === "SIGTERM") {
+      emitTrace(trace, "gradle", {
+        status: "interrupted",
+        reason: result.signal === "SIGINT" ? "sigint" : "sigterm",
+        profile: Boolean(profile),
+      });
+      trace?.finish("interrupted");
+      const err = new Error(`Gradle interrupted by ${result.signal}`);
+      err.exitCode = result.signal === "SIGINT" ? 130 : 143;
+      err.traceFinished = true;
+      throw err;
+    }
+    const reason = result?.error
+      ? "spawn-error"
+      : result?.signal
+        ? "signal"
+        : "nonzero-exit";
+    emitTrace(trace, "gradle", { status: "failed", reason, profile: Boolean(profile) });
+    const msg = result?.error
+      ? `Gradle failed to spawn: ${result.error.message}`
+      : result?.signal
+        ? `Gradle terminated by signal ${result.signal}`
+        : `Gradle exited with status ${result?.status ?? 1}`;
+    const err = new Error(msg);
+    err.exitCode = result?.status || 1;
+    throw err;
   }
 }
 
@@ -245,9 +377,10 @@ function hasDevClient(projectRoot) {
   return fs.existsSync(path.join(projectRoot, "node_modules", "expo-dev-client"));
 }
 
-function startBundler(projectRoot, env, port, { onReady } = {}) {
+function startBundler(projectRoot, env, port, { onReady, onInterrupted } = {}) {
   const pm = detectPackageManager(projectRoot);
   console.log(`[Metro] Starting Expo Dev Client bundler on port ${port} (${pm.name})...`);
+  bundlerActive = true;
   let exited = false;
   const child = spawnPackageExec(
     projectRoot,
@@ -266,16 +399,35 @@ function startBundler(projectRoot, env, port, { onReady } = {}) {
 
   child.on("exit", (code) => {
     exited = true;
+    bundlerActive = false;
+    if (typeof onInterrupted === "function") {
+      onInterrupted();
+    }
     process.exit(code ?? 0);
   });
   process.on("SIGINT", () => {
     exited = true;
+    if (typeof onInterrupted === "function") {
+      onInterrupted();
+    }
     child.kill("SIGINT");
   });
   process.on("SIGTERM", () => {
     exited = true;
+    if (typeof onInterrupted === "function") {
+      onInterrupted();
+    }
     child.kill("SIGTERM");
   });
+}
+
+async function computeFingerprintSafe(fpMod, projectRoot) {
+  try {
+    return await fpMod.computeAndroidFingerprint(projectRoot);
+  } catch (error) {
+    console.warn(`[Prebuild] Fingerprint computation failed (${error.message}).`);
+    return null;
+  }
 }
 
 async function cmdRun(parsed) {
@@ -289,6 +441,8 @@ async function cmdRun(parsed) {
   const cfg = resolveProjectConfig(projectRoot, appEnv);
   const { env } = loadAppEnv(projectRoot, appEnv);
 
+  const explain = parsed.flags.has("--explain");
+  const profile = parsed.flags.has("--profile");
   const forceBuild = parsed.flags.has("--force-build");
   const forceInstall = parsed.flags.has("--force-install");
   const forcePrebuild = parsed.flags.has("--prebuild") || parsed.flags.has("--force-prebuild");
@@ -299,166 +453,523 @@ async function cmdRun(parsed) {
   const port =
     parsed.values.port || Number.parseInt(process.env.RCT_METRO_PORT || "8081", 10) || 8081;
 
-  await tools.ensureAndroidTools();
-  const prebuildRes = await fpMod.ensureAndroidPrebuilt({ projectRoot, env, force: forcePrebuild });
-  syncKeystoreAndServices(cfg);
+  const forceFlags = [
+    forceBuild ? "--force-build" : null,
+    forceInstall ? "--force-install" : null,
+    forcePrebuild ? "--prebuild" : null,
+  ].filter(Boolean);
 
-  const device = adb.selectDevice(adb.listDevices(), parsed.values.device || null);
-  if (!device) {
-    throw new Error(
-      "No connected Android device or emulator found. Connect via USB, run the `wifi` command, or start an emulator.",
-    );
-  }
+  if (explain) {
+    const totalStart = performance.now();
+    const timings = {};
 
-  const abi = allArch ? "armeabi-v7a,arm64-v8a,x86,x86_64" : adb.getDeviceAbi(device.serial);
-  const cacheAbi = allArch ? "all" : abi;
-  const fingerprint = prebuildRes.fingerprint || "unknown";
-  const shortFp = fingerprint.slice(0, 16);
+    let t = performance.now();
+    const fp = await computeFingerprintSafe(fpMod, projectRoot);
+    timings.fingerprint = performance.now() - t;
 
-  const cmakeVersion = tools.resolveCmakeVersion();
-  const launcher = await tools.resolveCompilerCacheLauncher({ autoInstall: true, projectRoot });
-  const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
-  buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
+    const fingerprint = fp?.hash || "unknown";
+    const knownFp = isKnownFingerprint(fingerprint);
+    const shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    const stamp = fpMod.readStamp(projectRoot);
+    const hasAndroid = fpMod.hasAndroidProject(projectRoot);
+    const signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
 
-  console.log(
-    `[Android] env=${cfg.appEnv} flavor=${cfg.flavor || "default"} appId=${cfg.appId} device=${device.serial} abi=${abi} fp=${shortFp}${launcher ? ` cache=${launcher.name}` : ""}`,
-  );
+    t = performance.now();
+    let device = null;
+    let deviceError = null;
+    try {
+      device = adb.selectDevice(adb.listDevices(), parsed.values.device || null);
+    } catch (error) {
+      deviceError = error.message;
+    }
+    const abiAssumed = !device && !allArch;
+    const abi = allArch
+      ? "armeabi-v7a,arm64-v8a,x86,x86_64"
+      : device
+        ? adb.getDeviceAbi(device.serial)
+        : "arm64-v8a";
+    const cacheAbi = allArch ? "all" : abi;
+    timings.device = performance.now() - t;
 
-  const installedFp =
-    !forceBuild && !forceInstall ? adb.getInstalledFingerprint(device.serial, cfg.appId) : null;
-  if (installedFp && (installedFp === shortFp || installedFp === fingerprint)) {
-    console.log(
-      `[Android] Native fingerprint ${shortFp} already installed on ${device.serial}. Skipping build & install!`,
-    );
-  } else {
+    t = performance.now();
+    let installedCheck = { matched: false, reason: device ? "skipped-force" : "no-device" };
+    if (device && !forceBuild && !forceInstall && !forcePrebuild && knownFp) {
+      installedCheck = adb.checkInstalledApp(device.serial, cfg.appId, {
+        fingerprint,
+        flavor: cfg.flavor,
+        buildType: "debug",
+        abi: cacheAbi,
+        signingIdentity,
+      });
+    } else if (device && !knownFp) {
+      installedCheck = { matched: false, reason: "unknown-fingerprint" };
+    } else if (device && forceFlags.length > 0) {
+      installedCheck = { matched: false, reason: `forced (${forceFlags.join(", ")})` };
+    }
+    timings["installed-check"] = performance.now() - t;
+
+    t = performance.now();
     const cacheMeta = {
       slug: cfg.slug,
       flavor: cfg.flavor,
+      appId: cfg.appId,
       buildType: "debug",
       abi: cacheAbi,
-      fingerprint: shortFp,
+      fingerprint,
+      signingIdentity,
     };
-    const cachedApk = !forceBuild ? cache.findCachedApk(cacheMeta) : null;
+    const cacheCheck =
+      !installedCheck.matched && !forceBuild && !forcePrebuild && knownFp
+        ? cache.inspectCachedApk(cacheMeta, { verifyHash: true })
+        : {
+            hit: false,
+            reason: installedCheck.matched
+              ? "skipped-installed-hit"
+              : !knownFp
+                ? "unknown-fingerprint"
+                : `forced (${forceFlags.join(", ")})`,
+          };
+    timings["apk-cache-check"] = performance.now() - t;
+    timings.total = performance.now() - totalStart;
 
-    if (cachedApk) {
-      console.log(`[Android] APK cache hit: ${path.basename(cachedApk)}. Skipping Gradle build!`);
-      adb.installApk(device.serial, cachedApk, { appId: cfg.appId, fingerprint: shortFp });
+    let action;
+    let reason;
+    let toolsCheck;
+    let prebuildStatus;
+    if (installedCheck.matched) {
+      action = "skip-all (installed-hit)";
+      reason = `verified installed app matches fingerprint, package, flavor, ABI, debug variant${signingIdentity ? ", and signing identity" : ""}`;
+      toolsCheck = "bypassed";
+      prebuildStatus = "bypassed";
+    } else if (cacheCheck.hit) {
+      action = "install-cached (apk-cache-hit)";
+      reason = `cached debug APK verified (${cacheCheck.reason}); skipping Gradle, tools check, and prebuild`;
+      toolsCheck = "bypassed";
+      prebuildStatus = "bypassed";
     } else {
-      const androidDir = path.join(projectRoot, "android");
-      const task = cfg.flavorsEnabled ? `:app:assemble${cfg.capFlavor}Debug` : ":app:assembleDebug";
-      const gradleArgs = [
-        task,
-        "-x",
-        "lint",
-        "-x",
-        "test",
-        "--configure-on-demand",
-        "--build-cache",
-        `-PreactNativeDevServerPort=${port}`,
-        `-PreactNativeArchitectures=${abi}`,
-        `-PeakNativeFingerprint=${shortFp}`,
-        ...tools.getCompilerLauncherGradleArgs(launcher),
-      ];
-      runGradle(androidDir, gradleArgs, buildEnv);
-
-      const apkPath = cfg.flavorsEnabled
-        ? path.join(
-            androidDir,
-            "app",
-            "build",
-            "outputs",
-            "apk",
-            cfg.flavor,
-            "debug",
-            `app-${cfg.flavor}-debug.apk`,
-          )
-        : path.join(androidDir, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
-
-      if (!fs.existsSync(apkPath)) {
-        throw new Error(`Expected debug APK not found at ${apkPath}`);
-      }
-      const saved = cache.saveApkToCache(apkPath, cacheMeta);
-      if (saved) {
-        console.log(`[Cache] Saved debug APK -> ${saved}`);
-      }
-      adb.installApk(device.serial, apkPath, { appId: cfg.appId, fingerprint: shortFp });
+      action = "build-and-install";
+      reason = !knownFp
+        ? "fingerprint is unknown; safe fallback forbids reuse"
+        : forceFlags.length > 0
+          ? `forced rebuild requested (${forceFlags.join(", ")})`
+          : `installed=${installedCheck.reason}, cache=${cacheCheck.reason}`;
+      toolsCheck = "would-run";
+      prebuildStatus = forcePrebuild
+        ? "would-run (forced)"
+        : !hasAndroid
+          ? "would-run (android/ missing)"
+          : !knownFp
+            ? "would-run (unknown-fingerprint)"
+            : stamp === fingerprint
+              ? "skip (stamp match)"
+              : "would-run (fingerprint changed)";
     }
-  }
 
-  if (usbMode) {
-    const reversePorts = [port];
-    if (cfg.appEnv === "local") {
-      const apiPort = extractLocalApiPort(env);
-      if (apiPort) reversePorts.push(apiPort);
-    }
-    adb.setupReversePorts(device.serial, reversePorts);
-    env.REACT_NATIVE_PACKAGER_HOSTNAME = "localhost";
-  } else {
-    if (device.transport === "usb" && cfg.appEnv === "local") {
-      const apiPort = extractLocalApiPort(env);
-      if (apiPort) adb.setupReversePorts(device.serial, [apiPort]);
-    }
-    if (!env.REACT_NATIVE_PACKAGER_HOSTNAME) {
-      const lanIp = adb.detectLanIp();
-      if (lanIp) {
-        env.REACT_NATIVE_PACKAGER_HOSTNAME = lanIp;
-        console.log(`[Network] Using LAN packager IP: ${lanIp}`);
-      }
-    }
-  }
-
-  const metroHost = usbMode ? "localhost" : env.REACT_NATIVE_PACKAGER_HOSTNAME || null;
-  const metroUrl = metroHost ? `http://${metroHost}:${port}` : null;
-  const devClientUrl = hasDevClient(projectRoot)
-    ? adb.buildDevClientUrl(cfg.scheme, metroUrl)
-    : null;
-
-  if (noBundler) {
-    const metroRunning = metroUrl ? await checkMetroStatus(port) : false;
-    adb.launchApp(device.serial, cfg.appId, cfg.namespace, {
-      url: metroRunning ? devClientUrl : null,
+    printExplainReport({
+      command: "run",
+      action,
+      reason,
+      flavor: cfg.flavor,
+      appId: cfg.appId,
+      buildType: cfg.debugVariant,
+      abi,
+      abiAssumed,
+      fingerprint: shortFp,
+      signingIdentity,
+      forceFlags,
+      device: device
+        ? `${device.transport}${device.model ? `/${device.model}` : ""} [ready]`
+        : deviceError
+          ? `error (${deviceError})`
+          : "none",
+      installedCheck: installedCheck.matched
+        ? `hit (${installedCheck.reason})`
+        : `miss (${installedCheck.reason})`,
+      apkCacheCheck: cacheCheck.hit ? `hit (${cacheCheck.reason})` : `miss (${cacheCheck.reason})`,
+      toolsCheck,
+      prebuild: prebuildStatus,
+      changed: fp?.changed || [],
+      timings,
     });
     return;
   }
 
-  if (devClientUrl) {
-    console.log(`[Metro] Will auto-open app at ${metroUrl} once Metro is ready...`);
-    const alreadyRunning = await checkMetroStatus(port, 400);
-    if (alreadyRunning) {
-      console.log(
-        `[Metro] Existing bundler detected on port ${port}; opening app directly without starting a duplicate server.`,
-      );
-      adb.launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
-    } else {
-      startBundler(projectRoot, env, port, {
-        onReady: (ready) => {
-          if (ready) {
-            adb.launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
-          } else {
-            console.warn(
-              `[Metro] Timed out waiting for http://localhost:${port}/status; launching app without deep link.`,
-            );
-            adb.launchApp(device.serial, cfg.appId, cfg.namespace);
-          }
-        },
-      });
-    }
-    return;
-  }
+  const trace = activeTrace;
+  let traceFinished = false;
+  const finishTrace = (status) => {
+    if (traceFinished) return;
+    traceFinished = true;
+    trace.finish(status);
+    if (activeTrace === trace) activeTrace = null;
+  };
 
-  adb.launchApp(device.serial, cfg.appId, cfg.namespace);
-  startBundler(projectRoot, env, port);
+  try {
+    emitTrace(trace, "start", {
+      status: "ok",
+      flavor: cfg.flavor || "default",
+      buildType: cfg.debugVariant,
+      profile,
+    });
+
+    let fp = await computeFingerprintSafe(fpMod, projectRoot);
+    let fingerprint = fp?.hash || "unknown";
+    let knownFp = isKnownFingerprint(fingerprint);
+    let shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    const changed = fp?.changed || [];
+
+    emitTrace(trace, "fingerprint", {
+      status: knownFp ? (changed.length > 0 ? "changed" : "ok") : "unknown",
+      reason: knownFp ? undefined : "unknown-fingerprint",
+      flavor: cfg.flavor || "default",
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+      changed,
+    });
+
+    const device = adb.selectDevice(adb.listDevices(), parsed.values.device || null);
+    if (!device) {
+      throw new Error(
+        "No connected Android device or emulator found. Connect via USB, run the `wifi` command, or start an emulator.",
+      );
+    }
+
+    const abi = allArch ? "armeabi-v7a,arm64-v8a,x86,x86_64" : adb.getDeviceAbi(device.serial);
+    const cacheAbi = allArch ? "all" : abi;
+    let signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
+
+    const installedCheck =
+      !forceBuild && !forceInstall && !forcePrebuild && knownFp
+        ? adb.checkInstalledApp(device.serial, cfg.appId, {
+            fingerprint,
+            flavor: cfg.flavor,
+            buildType: "debug",
+            abi: cacheAbi,
+            signingIdentity,
+          })
+        : {
+            matched: false,
+            reason: !knownFp ? "unknown-fingerprint" : "forced",
+          };
+
+    if (installedCheck.matched) {
+      console.log(
+        `[Android] env=${cfg.appEnv} flavor=${cfg.flavor || "default"} appId=${cfg.appId} abi=${abi} fp=${shortFp}`,
+      );
+      console.log(
+        `[Android] Verified native fingerprint ${shortFp} already installed. Skipping tools, prebuild, build & install!`,
+      );
+      emitTrace(trace, "reuse", {
+        status: "hit",
+        reason: "installed-hit",
+        flavor: cfg.flavor || "default",
+        abi: cacheAbi,
+        buildType: cfg.debugVariant,
+        fingerprint: shortFp,
+        cache: "device",
+      });
+    } else {
+      const cacheMeta = {
+        slug: cfg.slug,
+        flavor: cfg.flavor,
+        appId: cfg.appId,
+        buildType: "debug",
+        abi: cacheAbi,
+        fingerprint,
+        signingIdentity,
+      };
+      const cachedApk =
+        !forceBuild && !forcePrebuild && knownFp ? cache.findCachedApk(cacheMeta) : null;
+
+      if (cachedApk) {
+        console.log(
+          `[Android] env=${cfg.appEnv} flavor=${cfg.flavor || "default"} appId=${cfg.appId} abi=${abi} fp=${shortFp}`,
+        );
+        console.log(
+          `[Android] Verified APK cache hit: ${path.basename(cachedApk)}. Skipping tools, prebuild & Gradle build!`,
+        );
+        emitTrace(trace, "apk-cache", {
+          status: "hit",
+          reason: "apk-cache-hit",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+          cache: "hit",
+        });
+        adb.installApk(device.serial, cachedApk, {
+          appId: cfg.appId,
+          fingerprint,
+          flavor: cfg.flavor,
+          buildType: "debug",
+          abi: cacheAbi,
+          signingIdentity,
+        });
+        emitTrace(trace, "install", {
+          status: "ok",
+          reason: "apk-cache-hit",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+          cache: "apk",
+        });
+      } else {
+        const reason = !knownFp ? "unknown-fingerprint" : installedCheck.reason;
+        console.log(`[Android] Building debug APK (${reason}, no reusable APK selected).`);
+        emitTrace(trace, "reuse", { status: "miss", reason, abi: cacheAbi, cache: "apk" });
+        await tools.ensureAndroidTools();
+        emitTrace(trace, "tools", { status: "ok" });
+        const prebuildRes = await fpMod.ensureAndroidPrebuilt({
+          projectRoot,
+          env,
+          force: forcePrebuild,
+          initialFingerprint: fp,
+        });
+        fingerprint = prebuildRes.fingerprint || "unknown";
+        knownFp = isKnownFingerprint(fingerprint);
+        shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+
+        emitTrace(trace, "prebuild", {
+          status: prebuildRes.skipped ? "skipped" : "ok",
+          reason: prebuildRes.recomputed ? "recomputed" : prebuildRes.skipped ? "stamp-match" : "ran",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+          changed: prebuildRes.changed || changed,
+        });
+
+        syncKeystoreAndServices(cfg);
+        signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
+
+        const cmakeVersion = tools.resolveCmakeVersion();
+        const launcher = await tools.resolveCompilerCacheLauncher({
+          autoInstall: true,
+          projectRoot,
+        });
+        const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
+        buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
+
+        console.log(
+          `[Android] env=${cfg.appEnv} flavor=${cfg.flavor || "default"} appId=${cfg.appId} abi=${abi} fp=${shortFp}${launcher ? ` cache=${launcher.name}` : ""}`,
+        );
+
+        const androidDir = path.join(projectRoot, "android");
+        const task = cfg.flavorsEnabled
+          ? `:app:assemble${cfg.capFlavor}Debug`
+          : ":app:assembleDebug";
+        const gradleArgs = [
+          task,
+          "-x",
+          "lint",
+          "-x",
+          "test",
+          "--configure-on-demand",
+          "--build-cache",
+          `-PreactNativeDevServerPort=${port}`,
+          `-PreactNativeArchitectures=${abi}`,
+          `-PeakNativeFingerprint=${shortFp}`,
+          ...tools.getCompilerLauncherGradleArgs(launcher),
+        ];
+
+        emitTrace(trace, "gradle", {
+          status: "start",
+          reason: !knownFp ? "unknown-fingerprint" : installedCheck.reason,
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+          cache: launcher ? launcher.name : "none",
+          profile,
+        });
+        runGradle(androidDir, gradleArgs, buildEnv, { trace, profile });
+        emitTrace(trace, "gradle", {
+          status: "ok",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+          cache: launcher ? launcher.name : "none",
+          profile,
+        });
+
+        const apkPath = cfg.flavorsEnabled
+          ? path.join(
+              androidDir,
+              "app",
+              "build",
+              "outputs",
+              "apk",
+              cfg.flavor,
+              "debug",
+              `app-${cfg.flavor}-debug.apk`,
+            )
+          : path.join(androidDir, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
+
+        if (!fs.existsSync(apkPath)) {
+          throw new Error(`Expected debug APK not found at ${apkPath}`);
+        }
+        if (knownFp) {
+          const finalCacheMeta = {
+            slug: cfg.slug,
+            flavor: cfg.flavor,
+            appId: cfg.appId,
+            buildType: "debug",
+            abi: cacheAbi,
+            fingerprint,
+            signingIdentity,
+          };
+          const saved = cache.saveApkToCache(apkPath, finalCacheMeta);
+          if (saved) {
+            console.log(`[Cache] Saved debug APK -> ${saved}`);
+          }
+        } else {
+          console.log("[Cache] Fingerprint unknown; skipping APK cache save.");
+        }
+        adb.installApk(device.serial, apkPath, {
+          appId: cfg.appId,
+          fingerprint: knownFp ? fingerprint : null,
+          flavor: cfg.flavor,
+          buildType: "debug",
+          abi: cacheAbi,
+          signingIdentity,
+        });
+        emitTrace(trace, "install", {
+          status: "ok",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+        });
+      }
+    }
+
+    if (usbMode) {
+      const reversePorts = [port];
+      if (cfg.appEnv === "local") {
+        const apiPort = extractLocalApiPort(env);
+        if (apiPort) reversePorts.push(apiPort);
+      }
+      adb.setupReversePorts(device.serial, reversePorts);
+      env.REACT_NATIVE_PACKAGER_HOSTNAME = "localhost";
+    } else {
+      if (device.transport === "usb" && cfg.appEnv === "local") {
+        const apiPort = extractLocalApiPort(env);
+        if (apiPort) adb.setupReversePorts(device.serial, [apiPort]);
+      }
+      if (!env.REACT_NATIVE_PACKAGER_HOSTNAME) {
+        const lanIp = adb.detectLanIp();
+        if (lanIp) {
+          env.REACT_NATIVE_PACKAGER_HOSTNAME = lanIp;
+          console.log(`[Network] Using LAN packager IP: ${lanIp}`);
+        }
+      }
+    }
+
+    const metroHost = usbMode ? "localhost" : env.REACT_NATIVE_PACKAGER_HOSTNAME || null;
+    const metroUrl = metroHost ? `http://${metroHost}:${port}` : null;
+    const devClientUrl = hasDevClient(projectRoot)
+      ? adb.buildDevClientUrl(cfg.scheme, metroUrl)
+      : null;
+
+    if (noBundler) {
+      const metroRunning = metroUrl ? await checkMetroStatus(port) : false;
+      adb.launchApp(device.serial, cfg.appId, cfg.namespace, {
+        url: metroRunning ? devClientUrl : null,
+      });
+      emitTrace(trace, "launch", {
+        status: "ok",
+        reason: "no-bundler",
+        flavor: cfg.flavor || "default",
+        abi: cacheAbi,
+        buildType: cfg.debugVariant,
+        fingerprint: shortFp,
+      });
+      finishTrace("success");
+      return;
+    }
+
+    if (devClientUrl) {
+      console.log(`[Metro] Will auto-open app at ${metroUrl} once Metro is ready...`);
+      const alreadyRunning = await checkMetroStatus(port, 400);
+      if (alreadyRunning) {
+        console.log(
+          `[Metro] Existing bundler detected on port ${port}; opening app directly without starting a duplicate server.`,
+        );
+        adb.launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
+        emitTrace(trace, "launch", {
+          status: "ok",
+          reason: "metro-reused",
+          flavor: cfg.flavor || "default",
+          abi: cacheAbi,
+          buildType: cfg.debugVariant,
+          fingerprint: shortFp,
+        });
+        finishTrace("success");
+      } else {
+        startBundler(projectRoot, env, port, {
+          onReady: (ready) => {
+            if (ready) {
+              adb.launchApp(device.serial, cfg.appId, cfg.namespace, { url: devClientUrl });
+              emitTrace(trace, "launch", {
+                status: "ok",
+                reason: "metro-ready",
+                flavor: cfg.flavor || "default",
+                abi: cacheAbi,
+                buildType: cfg.debugVariant,
+                fingerprint: shortFp,
+              });
+            } else {
+              console.warn(
+                `[Metro] Timed out waiting for http://localhost:${port}/status; launching app without deep link.`,
+              );
+              adb.launchApp(device.serial, cfg.appId, cfg.namespace);
+              emitTrace(trace, "launch", {
+                status: "warn",
+                reason: "metro-timeout",
+                flavor: cfg.flavor || "default",
+                abi: cacheAbi,
+                buildType: cfg.debugVariant,
+                fingerprint: shortFp,
+              });
+            }
+            finishTrace("success");
+          },
+          onInterrupted: () => finishTrace("interrupted"),
+        });
+      }
+      return;
+    }
+
+    adb.launchApp(device.serial, cfg.appId, cfg.namespace);
+    emitTrace(trace, "launch", {
+      status: "ok",
+      reason: "metro-started",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+    });
+    finishTrace("success");
+    startBundler(projectRoot, env, port);
+  } catch (error) {
+    finishTrace(error?.traceFinished ? "interrupted" : "failed");
+    throw error;
+  }
 }
 
 async function cmdApk(parsed) {
   const tools = requireModule("./lib/tools.cjs", "android-cli");
   const fpMod = requireModule("./lib/fingerprint.cjs", "android-cli");
+  const cache = requireModule("./lib/cache.cjs", "android-cli");
 
   const projectRoot = process.cwd();
   const appEnv = process.env.APP_ENV || "dev";
   const cfg = resolveProjectConfig(projectRoot, appEnv);
   const requireEnv = parsed.flags.has("--require-env");
   const buildAab = parsed.flags.has("--aab");
+  const explain = parsed.flags.has("--explain");
+  const profile = parsed.flags.has("--profile");
   const { env, envFilePath } = loadAppEnv(projectRoot, appEnv, { requireEnvFile: requireEnv });
   const apiOrigin = requireEnv ? requireApiOrigin(env, envFilePath) : getApiOrigin(env);
 
@@ -467,23 +978,9 @@ async function cmdApk(parsed) {
   const allArch = parsed.flags.has("--all-arch") || parsed.flags.has("--all-arches") || buildAab;
   const minify = parsed.flags.has("--minify") || cfg.appEnv === "prod" || buildAab;
   const archs = allArch ? "armeabi-v7a,arm64-v8a,x86,x86_64" : "arm64-v8a";
-
-  env.NODE_ENV = env.NODE_ENV || "production";
-  env.BABEL_ENV = env.BABEL_ENV || "production";
-  env.EXPO_NO_DOTENV = "1";
-
-  await tools.ensureAndroidTools();
-  const prebuildRes = await fpMod.ensureAndroidPrebuilt({ projectRoot, env, force: forcePrebuild });
-  syncKeystoreAndServices(cfg);
-
-  const shortFp = (prebuildRes.fingerprint || "unknown").slice(0, 16);
-  const cmakeVersion = tools.resolveCmakeVersion();
-  const launcher = await tools.resolveCompilerCacheLauncher({ autoInstall: true, projectRoot });
-  const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
-  buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
-
+  const buildType = buildAab ? "release-aab" : "release-apk";
+  const commandName = buildAab ? "aab" : "apk";
   const androidDir = path.join(projectRoot, "android");
-  const flavorSuffix = cfg.flavorsEnabled ? cfg.capFlavor : "";
   const stampFile = path.join(
     androidDir,
     "app",
@@ -493,90 +990,224 @@ async function cmdApk(parsed) {
   const lastBundleEnv = fs.existsSync(stampFile) ? fs.readFileSync(stampFile, "utf8").trim() : null;
   const mustRerunBundle = forceBundle || lastBundleEnv !== cfg.appEnv;
 
-  const artifactLabel = buildAab ? "AAB" : "APK";
-  console.log(
-    `[Build] ${cfg.appEnv.toUpperCase()} ${artifactLabel} (flavor=${cfg.flavor || "default"}, minify=${minify}, arch=${archs}${apiOrigin ? `, API=${apiOrigin}` : ""}, CMake=${cmakeVersion}${launcher ? `, Cache=${launcher.name}` : ""})`,
-  );
+  if (explain) {
+    const totalStart = performance.now();
+    const timings = {};
 
-  const bundleTask = `:app:createBundle${flavorSuffix}ReleaseJsAndAssets`;
-  const assembleTask = buildAab
-    ? `:app:bundle${flavorSuffix}Release`
-    : `:app:assemble${flavorSuffix}Release`;
-  const tasks = mustRerunBundle ? [bundleTask, "--rerun", assembleTask] : [assembleTask];
+    let t = performance.now();
+    const fp = await computeFingerprintSafe(fpMod, projectRoot);
+    timings.fingerprint = performance.now() - t;
 
-  if (mustRerunBundle) {
-    console.log(
-      `[Build] Refreshing JS bundle (${lastBundleEnv || "none"} -> ${cfg.appEnv}) with per-task --rerun in single Gradle call.`,
-    );
-  }
+    const fingerprint = fp?.hash || "unknown";
+    const knownFp = isKnownFingerprint(fingerprint);
+    const shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    const stamp = fpMod.readStamp(projectRoot);
+    const hasAndroid = fpMod.hasAndroidProject(projectRoot);
+    const signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
+    timings.total = performance.now() - totalStart;
 
-  const gradleArgs = [
-    ...tasks,
-    "--configure-on-demand",
-    "--build-cache",
-    `-PreactNativeArchitectures=${archs}`,
-    `-PeakNativeFingerprint=${shortFp}`,
-    ...tools.getCompilerLauncherGradleArgs(launcher),
-  ];
+    const forceFlags = [
+      forceBundle ? "--force-bundle" : null,
+      forcePrebuild ? "--prebuild" : null,
+    ].filter(Boolean);
 
-  if (minify) {
-    gradleArgs.push(
-      "-Pandroid.enableMinifyInReleaseBuilds=true",
-      "-Pandroid.enableShrinkResourcesInReleaseBuilds=true",
-      "-Pandroid.enablePngCrunchInReleaseBuilds=true",
-    );
-  } else {
-    gradleArgs.push(
-      "-Pandroid.enableMinifyInReleaseBuilds=false",
-      "-Pandroid.enableShrinkResourcesInReleaseBuilds=false",
-      "-Pandroid.enablePngCrunchInReleaseBuilds=false",
-      "-x",
-      "lint",
-    );
-  }
-
-  runGradle(androidDir, gradleArgs, buildEnv);
-
-  fs.mkdirSync(path.dirname(stampFile), { recursive: true });
-  fs.writeFileSync(stampFile, `${cfg.appEnv}\n`, "utf8");
-
-  const compactName = cfg.appName.replace(/\s+/g, "");
-  if (buildAab) {
-    const aabDir = cfg.flavorsEnabled
-      ? path.join(androidDir, "app", "build", "outputs", "bundle", `${cfg.flavor}Release`)
-      : path.join(androidDir, "app", "build", "outputs", "bundle", "release");
-    const originalAab = path.join(
-      aabDir,
-      cfg.flavorsEnabled ? `app-${cfg.flavor}-release.aab` : "app-release.aab",
-    );
-    const outPath = path.join(
-      aabDir,
-      `${compactName}_${cfg.version}_${cfg.appEnv}_release.aab`.toLowerCase(),
-    );
-    if (fs.existsSync(originalAab)) {
-      fs.copyFileSync(originalAab, outPath);
-      announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
-    } else {
-      console.warn(`\nWarning: expected AAB not found at ${originalAab}\n`);
-    }
+    printExplainReport({
+      command: commandName,
+      action: buildAab ? "build-aab" : "build-apk",
+      reason: `release ${buildAab ? "AAB" : "APK"} builds always execute Gradle (minify=${minify})`,
+      flavor: cfg.flavor,
+      appId: cfg.appId,
+      buildType,
+      abi: allArch ? "all" : archs,
+      abiAssumed: false,
+      fingerprint,
+      signingIdentity,
+      forceFlags,
+      toolsCheck: "would-run",
+      prebuild: forcePrebuild
+        ? "would-run (forced)"
+        : !hasAndroid
+          ? "would-run (android/ missing)"
+          : !knownFp
+            ? "would-run (unknown-fingerprint)"
+            : stamp === fingerprint
+              ? "skip (stamp match)"
+              : "would-run (fingerprint changed)",
+      bundleRerun: mustRerunBundle
+        ? `yes (${forceBundle ? "forced" : `${lastBundleEnv || "none"} -> ${cfg.appEnv}`})`
+        : `no (matches ${cfg.appEnv})`,
+      changed: fp?.changed || [],
+      timings,
+    });
     return;
   }
 
-  const apkDir = cfg.flavorsEnabled
-    ? path.join(androidDir, "app", "build", "outputs", "apk", cfg.flavor, "release")
-    : path.join(androidDir, "app", "build", "outputs", "apk", "release");
-  const originalApk = path.join(
-    apkDir,
-    cfg.flavorsEnabled ? `app-${cfg.flavor}-release.apk` : "app-release.apk",
-  );
-  const outName = `${compactName}_${cfg.version}_${cfg.appEnv}_release.apk`.toLowerCase();
-  const outPath = path.join(apkDir, outName);
+  const trace = activeTrace;
+  let traceFinished = false;
+  const finishTrace = (status) => {
+    if (traceFinished) return;
+    traceFinished = true;
+    trace.finish(status);
+    if (activeTrace === trace) activeTrace = null;
+  };
 
-  if (fs.existsSync(originalApk)) {
-    fs.copyFileSync(originalApk, outPath);
-    announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
-  } else {
-    console.warn(`\nWarning: expected APK not found at ${originalApk}\n`);
+  try {
+    emitTrace(trace, "start", {
+      status: "ok",
+      flavor: cfg.flavor || "default",
+      abi: allArch ? "all" : archs,
+      buildType,
+      profile,
+    });
+
+    env.NODE_ENV = env.NODE_ENV || "production";
+    env.BABEL_ENV = env.BABEL_ENV || "production";
+    env.EXPO_NO_DOTENV = "1";
+
+    const initialFingerprint = await computeFingerprintSafe(fpMod, projectRoot);
+    emitTrace(trace, "fingerprint", {
+      status: initialFingerprint ? "ok" : "unknown",
+      fingerprint: initialFingerprint?.shortHash,
+      changed: initialFingerprint?.changed,
+    });
+    await tools.ensureAndroidTools();
+    emitTrace(trace, "tools", { status: "ok" });
+    const prebuildRes = await fpMod.ensureAndroidPrebuilt({
+      projectRoot,
+      env,
+      force: forcePrebuild,
+      initialFingerprint,
+    });
+    syncKeystoreAndServices(cfg);
+
+    const fingerprint = prebuildRes.fingerprint || "unknown";
+    const knownFp = isKnownFingerprint(fingerprint);
+    const shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    emitTrace(trace, "prebuild", {
+      status: prebuildRes.skipped ? "skipped" : "ok",
+      reason: prebuildRes.recomputed ? "recomputed" : prebuildRes.skipped ? "stamp-match" : "ran",
+      flavor: cfg.flavor || "default",
+      abi: allArch ? "all" : archs,
+      buildType,
+      fingerprint: shortFp,
+      changed: prebuildRes.changed || [],
+    });
+
+    const cmakeVersion = tools.resolveCmakeVersion();
+    const launcher = await tools.resolveCompilerCacheLauncher({ autoInstall: true, projectRoot });
+    const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
+    buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
+
+    const flavorSuffix = cfg.flavorsEnabled ? cfg.capFlavor : "";
+    const artifactLabel = buildAab ? "AAB" : "APK";
+    console.log(
+      `[Build] ${cfg.appEnv.toUpperCase()} ${artifactLabel} (flavor=${cfg.flavor || "default"}, minify=${minify}, arch=${archs}${apiOrigin ? `, API=${apiOrigin}` : ""}, CMake=${cmakeVersion}${launcher ? `, Cache=${launcher.name}` : ""})`,
+    );
+
+    const bundleTask = `:app:createBundle${flavorSuffix}ReleaseJsAndAssets`;
+    const assembleTask = buildAab
+      ? `:app:bundle${flavorSuffix}Release`
+      : `:app:assemble${flavorSuffix}Release`;
+    const tasks = mustRerunBundle ? [bundleTask, "--rerun", assembleTask] : [assembleTask];
+
+    if (mustRerunBundle) {
+      console.log(
+        `[Build] Refreshing JS bundle (${lastBundleEnv || "none"} -> ${cfg.appEnv}) with per-task --rerun in single Gradle call.`,
+      );
+    }
+
+    const gradleArgs = [
+      ...tasks,
+      "--configure-on-demand",
+      "--build-cache",
+      `-PreactNativeArchitectures=${archs}`,
+      `-PeakNativeFingerprint=${shortFp}`,
+      ...tools.getCompilerLauncherGradleArgs(launcher),
+    ];
+
+    if (minify) {
+      gradleArgs.push(
+        "-Pandroid.enableMinifyInReleaseBuilds=true",
+        "-Pandroid.enableShrinkResourcesInReleaseBuilds=true",
+        "-Pandroid.enablePngCrunchInReleaseBuilds=true",
+      );
+    } else {
+      gradleArgs.push(
+        "-Pandroid.enableMinifyInReleaseBuilds=false",
+        "-Pandroid.enableShrinkResourcesInReleaseBuilds=false",
+        "-Pandroid.enablePngCrunchInReleaseBuilds=false",
+        "-x",
+        "lint",
+      );
+    }
+
+    emitTrace(trace, "gradle", {
+      status: "start",
+      reason: mustRerunBundle ? "bundle-refresh" : "release-build",
+      flavor: cfg.flavor || "default",
+      abi: allArch ? "all" : archs,
+      buildType,
+      fingerprint: shortFp,
+      cache: launcher ? launcher.name : "none",
+      profile,
+    });
+    runGradle(androidDir, gradleArgs, buildEnv, { trace, profile });
+    emitTrace(trace, "gradle", {
+      status: "ok",
+      flavor: cfg.flavor || "default",
+      abi: allArch ? "all" : archs,
+      buildType,
+      fingerprint: shortFp,
+      cache: launcher ? launcher.name : "none",
+      profile,
+    });
+
+    fs.mkdirSync(path.dirname(stampFile), { recursive: true });
+    fs.writeFileSync(stampFile, `${cfg.appEnv}\n`, "utf8");
+
+    const compactName = cfg.appName.replace(/\s+/g, "");
+    if (buildAab) {
+      const aabDir = cfg.flavorsEnabled
+        ? path.join(androidDir, "app", "build", "outputs", "bundle", `${cfg.flavor}Release`)
+        : path.join(androidDir, "app", "build", "outputs", "bundle", "release");
+      const originalAab = path.join(
+        aabDir,
+        cfg.flavorsEnabled ? `app-${cfg.flavor}-release.aab` : "app-release.aab",
+      );
+      const outPath = path.join(
+        aabDir,
+        `${compactName}_${cfg.version}_${cfg.appEnv}_release.aab`.toLowerCase(),
+      );
+      if (fs.existsSync(originalAab)) {
+        fs.copyFileSync(originalAab, outPath);
+        announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
+      } else {
+        throw new Error(`Expected AAB not found at ${originalAab}`);
+      }
+      finishTrace("success");
+      return;
+    }
+
+    const apkDir = cfg.flavorsEnabled
+      ? path.join(androidDir, "app", "build", "outputs", "apk", cfg.flavor, "release")
+      : path.join(androidDir, "app", "build", "outputs", "apk", "release");
+    const originalApk = path.join(
+      apkDir,
+      cfg.flavorsEnabled ? `app-${cfg.flavor}-release.apk` : "app-release.apk",
+    );
+    const outName = `${compactName}_${cfg.version}_${cfg.appEnv}_release.apk`.toLowerCase();
+    const outPath = path.join(apkDir, outName);
+
+    if (fs.existsSync(originalApk)) {
+      fs.copyFileSync(originalApk, outPath);
+      announceAndRevealArtifact(projectRoot, "Build successful", outPath, parsed);
+    } else {
+      throw new Error(`Expected APK not found at ${originalApk}`);
+    }
+    finishTrace("success");
+  } catch (error) {
+    finishTrace(error?.traceFinished ? "interrupted" : "failed");
+    throw error;
   }
 }
 
@@ -590,17 +1221,14 @@ async function cmdDevApk(parsed) {
   const cfg = resolveProjectConfig(projectRoot, appEnv);
   const { env } = loadAppEnv(projectRoot, appEnv);
 
+  const explain = parsed.flags.has("--explain");
+  const profile = parsed.flags.has("--profile");
   const forceBuild = parsed.flags.has("--force-build");
   const forcePrebuild = parsed.flags.has("--prebuild") || parsed.flags.has("--force-prebuild");
   const allArch = parsed.flags.has("--all-arch") || parsed.flags.has("--all-arches");
   const archs = allArch ? "armeabi-v7a,arm64-v8a,x86,x86_64" : "arm64-v8a";
   const cacheAbi = allArch ? "all" : "arm64-v8a";
 
-  await tools.ensureAndroidTools();
-  const prebuildRes = await fpMod.ensureAndroidPrebuilt({ projectRoot, env, force: forcePrebuild });
-  syncKeystoreAndServices(cfg);
-
-  const shortFp = (prebuildRes.fingerprint || "unknown").slice(0, 16);
   const androidDir = path.join(projectRoot, "android");
   const apkDir = cfg.flavorsEnabled
     ? path.join(androidDir, "app", "build", "outputs", "apk", cfg.flavor, "debug")
@@ -608,60 +1236,248 @@ async function cmdDevApk(parsed) {
   const compactName = cfg.appName.replace(/\s+/g, "");
   const outName = `${compactName}_${cfg.version}_dev_client.apk`.toLowerCase();
   const outPath = path.join(apkDir, outName);
+  const forceFlags = [
+    forceBuild ? "--force-build" : null,
+    forcePrebuild ? "--prebuild" : null,
+  ].filter(Boolean);
 
-  const cacheMeta = {
-    slug: cfg.slug,
-    flavor: cfg.flavor,
-    buildType: "debug",
-    abi: cacheAbi,
-    fingerprint: shortFp,
-  };
-  const cachedApk = !forceBuild ? cache.findCachedApk(cacheMeta) : null;
+  if (explain) {
+    const totalStart = performance.now();
+    const timings = {};
 
-  if (cachedApk) {
-    fs.mkdirSync(apkDir, { recursive: true });
-    fs.copyFileSync(cachedApk, outPath);
-    announceAndRevealArtifact(projectRoot, "Dev Client APK cache hit (< 1s)", outPath, parsed);
+    let t = performance.now();
+    const fp = await computeFingerprintSafe(fpMod, projectRoot);
+    timings.fingerprint = performance.now() - t;
+
+    const fingerprint = fp?.hash || "unknown";
+    const knownFp = isKnownFingerprint(fingerprint);
+    const shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    const stamp = fpMod.readStamp(projectRoot);
+    const hasAndroid = fpMod.hasAndroidProject(projectRoot);
+    const signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
+
+    t = performance.now();
+    const cacheMeta = {
+      slug: cfg.slug,
+      flavor: cfg.flavor,
+      appId: cfg.appId,
+      buildType: "debug",
+      abi: cacheAbi,
+      fingerprint: shortFp,
+      signingIdentity,
+    };
+    const cacheCheck =
+      !forceBuild && !forcePrebuild && knownFp
+        ? cache.inspectCachedApk(cacheMeta, { verifyHash: true })
+        : {
+            hit: false,
+            reason: !knownFp ? "unknown-fingerprint" : `forced (${forceFlags.join(", ")})`,
+          };
+    timings["apk-cache-check"] = performance.now() - t;
+    timings.total = performance.now() - totalStart;
+
+    printExplainReport({
+      command: "dev-apk",
+      action: cacheCheck.hit ? "reuse-cached (apk-cache-hit)" : "build-dev-apk",
+      reason: cacheCheck.hit
+        ? `cached Dev Client APK verified (${cacheCheck.reason}); bypassing tools check, prebuild, and Gradle`
+        : !knownFp
+          ? "fingerprint is unknown; safe fallback forbids reuse"
+          : forceFlags.length > 0
+            ? `forced rebuild requested (${forceFlags.join(", ")})`
+            : `cache miss (${cacheCheck.reason})`,
+      flavor: cfg.flavor,
+      appId: cfg.appId,
+      buildType: cfg.debugVariant,
+      abi: cacheAbi,
+      abiAssumed: false,
+      fingerprint,
+      signingIdentity,
+      forceFlags,
+      apkCacheCheck: cacheCheck.hit ? `hit (${cacheCheck.reason})` : `miss (${cacheCheck.reason})`,
+      toolsCheck: cacheCheck.hit ? "bypassed" : "would-run",
+      prebuild: cacheCheck.hit
+        ? "bypassed"
+        : forcePrebuild
+          ? "would-run (forced)"
+          : !hasAndroid
+            ? "would-run (android/ missing)"
+            : !knownFp
+              ? "would-run (unknown-fingerprint)"
+              : stamp === fingerprint
+                ? "skip (stamp match)"
+                : "would-run (fingerprint changed)",
+      changed: fp?.changed || [],
+      timings,
+    });
     return;
   }
 
-  const cmakeVersion = tools.resolveCmakeVersion();
-  const launcher = await tools.resolveCompilerCacheLauncher({ autoInstall: true, projectRoot });
-  const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
-  buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
+  const trace = activeTrace;
+  let traceFinished = false;
+  const finishTrace = (status) => {
+    if (traceFinished) return;
+    traceFinished = true;
+    trace.finish(status);
+    if (activeTrace === trace) activeTrace = null;
+  };
 
-  console.log(
-    `[Build] Building ${cfg.appEnv.toUpperCase()} Dev Client APK (flavor=${cfg.flavor || "default"}, arch=${archs}, CMake=${cmakeVersion}${launcher ? `, Cache=${launcher.name}` : ""})...`,
-  );
+  try {
+    emitTrace(trace, "start", {
+      status: "ok",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      profile,
+    });
 
-  const task = cfg.flavorsEnabled ? `:app:assemble${cfg.capFlavor}Debug` : ":app:assembleDebug";
-  runGradle(
-    androidDir,
-    [
-      task,
-      "-x",
-      "lint",
-      "-x",
-      "test",
-      "--configure-on-demand",
-      "--build-cache",
-      `-PreactNativeArchitectures=${archs}`,
-      `-PeakNativeFingerprint=${shortFp}`,
-      ...tools.getCompilerLauncherGradleArgs(launcher),
-    ],
-    buildEnv,
-  );
+    let fp = await computeFingerprintSafe(fpMod, projectRoot);
+    let fingerprint = fp?.hash || "unknown";
+    let knownFp = isKnownFingerprint(fingerprint);
+    let shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    const changed = fp?.changed || [];
+    let signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
 
-  const originalApk = path.join(
-    apkDir,
-    cfg.flavorsEnabled ? `app-${cfg.flavor}-debug.apk` : "app-debug.apk",
-  );
-  if (fs.existsSync(originalApk)) {
-    cache.saveApkToCache(originalApk, cacheMeta);
-    fs.copyFileSync(originalApk, outPath);
-    announceAndRevealArtifact(projectRoot, "Dev Client APK ready", outPath, parsed);
-  } else {
-    console.warn(`\nWarning: expected APK not found at ${originalApk}\n`);
+    emitTrace(trace, "fingerprint", {
+      status: knownFp ? (changed.length > 0 ? "changed" : "ok") : "unknown",
+      reason: knownFp ? undefined : "unknown-fingerprint",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+      changed,
+    });
+
+    const cacheMeta = {
+      slug: cfg.slug,
+      flavor: cfg.flavor,
+      appId: cfg.appId,
+      buildType: "debug",
+      abi: cacheAbi,
+      fingerprint: shortFp,
+      signingIdentity,
+    };
+    const cachedApk =
+      !forceBuild && !forcePrebuild && knownFp ? cache.findCachedApk(cacheMeta) : null;
+
+    if (cachedApk) {
+      fs.mkdirSync(apkDir, { recursive: true });
+      fs.copyFileSync(cachedApk, outPath);
+      emitTrace(trace, "apk-cache", {
+        status: "hit",
+        reason: "apk-cache-hit",
+        flavor: cfg.flavor || "default",
+        abi: cacheAbi,
+        buildType: cfg.debugVariant,
+        fingerprint: shortFp,
+        cache: "hit",
+      });
+      announceAndRevealArtifact(projectRoot, "Dev Client APK cache hit (< 1s)", outPath, parsed);
+      finishTrace("success");
+      return;
+    }
+
+    const reason = !knownFp ? "unknown-fingerprint" : forceBuild || forcePrebuild ? "forced" : "apk-cache-miss";
+    console.log(`[Android] Building dev client (${reason}).`);
+    emitTrace(trace, "reuse", { status: "miss", reason, abi: cacheAbi, cache: "apk" });
+    await tools.ensureAndroidTools();
+    emitTrace(trace, "tools", { status: "ok" });
+    const prebuildRes = await fpMod.ensureAndroidPrebuilt({
+      projectRoot,
+      env,
+      force: forcePrebuild,
+      initialFingerprint: fp,
+    });
+    fingerprint = prebuildRes.fingerprint || "unknown";
+    knownFp = isKnownFingerprint(fingerprint);
+    shortFp = knownFp ? fingerprint.slice(0, 16) : "unknown";
+    emitTrace(trace, "prebuild", {
+      status: prebuildRes.skipped ? "skipped" : "ok",
+      reason: prebuildRes.recomputed ? "recomputed" : prebuildRes.skipped ? "stamp-match" : "ran",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+      changed: prebuildRes.changed || changed,
+    });
+
+    syncKeystoreAndServices(cfg);
+    signingIdentity = resolveExpectedSigningIdentity(cfg, cache);
+
+    const cmakeVersion = tools.resolveCmakeVersion();
+    const launcher = await tools.resolveCompilerCacheLauncher({ autoInstall: true, projectRoot });
+    const buildEnv = resolveBuildEnv(env, cmakeVersion, launcher);
+    buildEnv.EAK_NATIVE_FINGERPRINT = shortFp;
+
+    console.log(
+      `[Build] Building ${cfg.appEnv.toUpperCase()} Dev Client APK (flavor=${cfg.flavor || "default"}, arch=${archs}, CMake=${cmakeVersion}${launcher ? `, Cache=${launcher.name}` : ""})...`,
+    );
+
+    const task = cfg.flavorsEnabled ? `:app:assemble${cfg.capFlavor}Debug` : ":app:assembleDebug";
+    emitTrace(trace, "gradle", {
+      status: "start",
+      reason: !knownFp ? "unknown-fingerprint" : "cache-miss",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+      cache: launcher ? launcher.name : "none",
+      profile,
+    });
+    runGradle(
+      androidDir,
+      [
+        task,
+        "-x",
+        "lint",
+        "-x",
+        "test",
+        "--configure-on-demand",
+        "--build-cache",
+        `-PreactNativeArchitectures=${archs}`,
+        `-PeakNativeFingerprint=${shortFp}`,
+        ...tools.getCompilerLauncherGradleArgs(launcher),
+      ],
+      buildEnv,
+      { trace, profile },
+    );
+    emitTrace(trace, "gradle", {
+      status: "ok",
+      flavor: cfg.flavor || "default",
+      abi: cacheAbi,
+      buildType: cfg.debugVariant,
+      fingerprint: shortFp,
+      cache: launcher ? launcher.name : "none",
+      profile,
+    });
+
+    const originalApk = path.join(
+      apkDir,
+      cfg.flavorsEnabled ? `app-${cfg.flavor}-debug.apk` : "app-debug.apk",
+    );
+    if (fs.existsSync(originalApk)) {
+      if (knownFp) {
+        cache.saveApkToCache(originalApk, {
+          slug: cfg.slug,
+          flavor: cfg.flavor,
+          appId: cfg.appId,
+          buildType: "debug",
+          abi: cacheAbi,
+          fingerprint,
+          signingIdentity,
+        });
+      } else {
+        console.log("[Cache] Fingerprint unknown; skipping APK cache save.");
+      }
+      fs.copyFileSync(originalApk, outPath);
+      announceAndRevealArtifact(projectRoot, "Dev Client APK ready", outPath, parsed);
+    } else {
+      throw new Error(`Expected APK not found at ${originalApk}`);
+    }
+    finishTrace("success");
+  } catch (error) {
+    finishTrace(error?.traceFinished ? "interrupted" : "failed");
+    throw error;
   }
 }
 
@@ -1137,9 +1953,11 @@ kerf local CLI
 Usage: node ${path.relative(process.cwd(), __filename)} <command> [options]
 
 Commands:
-  run             Build/cache-hit/skip, install, launch & start Metro (--usb, --all-arch, --force-build, --force-install, --prebuild, --no-bundler, --port <n>, -d <serial>)
-  apk             Build release APK or Play Store AAB (--aab, --force-bundle, --prebuild, --minify, --all-arch, --require-env, --open, --no-open)
-  dev-apk         Build or retrieve cached Dev Client APK (--force-build, --prebuild, --all-arch, --open, --no-open)
+  run             Build/cache-hit/skip, install, launch & start Metro (--usb, --all-arch, --force-build, --force-install, --prebuild, --no-bundler, --profile, --explain, --port <n>, -d <serial>)
+  apk             Build release APK or Play Store AAB (--aab, --force-bundle, --prebuild, --minify, --all-arch, --require-env, --profile, --explain, --open, --no-open)
+  dev-apk         Build or retrieve cached Dev Client APK (--force-build, --prebuild, --all-arch, --profile, --explain, --open, --no-open)
+  history         Show recent builds or one summary (history [ID | --last] [--json])
+  metro           Start Expo Dev Client with the same APP_ENV as run (--port <n>)
   open            Reveal the most recently built APK/AAB in your OS file explorer
   check           Run Layer 2 static hygiene invariants (--strict for precommit/CI, --json)
   audit           Inspect APK/AAB, Metro sourcemap, R8 mapping & aapt2 locales (--apk <path>, --budget <file>, --write-baseline <file>, --json)
@@ -1210,7 +2028,18 @@ async function main() {
 
   const parsed = parseArgs(rawArgs);
 
+  if (["run", "apk", "dev-apk"].includes(command) && !parsed.flags.has("--explain")) {
+    const label = command === "apk" && parsed.flags.has("--aab") ? "aab" : command;
+    activeTrace = createBuildTrace(process.cwd(), label);
+  }
   switch (command) {
+    case "metro": {
+      const { env } = loadAppEnv(process.cwd());
+      const port = parsed.values.port ?? Number(env.RCT_METRO_PORT || 8081);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Metro port");
+      startBundler(process.cwd(), env, port);
+      break;
+    }
     case "run":
       await cmdRun(parsed);
       break;
@@ -1220,6 +2049,11 @@ async function main() {
     case "dev-apk":
       await cmdDevApk(parsed);
       break;
+    case "history": {
+      const buildLog = requireModule("./lib/build-log.cjs", "android-cli");
+      buildLog.printHistory(process.cwd(), parsed);
+      break;
+    }
     case "open":
       await cmdOpen();
       break;
@@ -1260,7 +2094,40 @@ async function main() {
   }
 }
 
+process.on("SIGINT", () => {
+  if (bundlerActive) return;
+  if (activeTrace) {
+    try {
+      activeTrace.finish("interrupted");
+    } catch {
+      // ignore
+    }
+    activeTrace = null;
+  }
+  process.exit(130);
+});
+process.on("SIGTERM", () => {
+  if (bundlerActive) return;
+  if (activeTrace) {
+    try {
+      activeTrace.finish("interrupted");
+    } catch {
+      // ignore
+    }
+    activeTrace = null;
+  }
+  process.exit(143);
+});
+
 main().catch((error) => {
+  if (activeTrace) {
+    try {
+      activeTrace.finish(error?.traceFinished ? "interrupted" : "failed");
+    } catch {
+      // ignore
+    }
+    activeTrace = null;
+  }
   console.error(`[kerf] Error: ${error.message}`);
-  process.exit(1);
+  process.exit(error?.exitCode || 1);
 });

@@ -419,6 +419,245 @@ function validateContrast(colors) {
   };
 }
 
+const SYSTEM_FONT_FAMILIES = new Set([
+  "system",
+  "system-ui",
+  "-apple-system",
+  "blinkmacsystemfont",
+  "sans-serif",
+  "serif",
+  "monospace",
+  "ui-sans-serif",
+  "ui-serif",
+  "ui-monospace",
+  "sf pro",
+  "sf pro display",
+  "sf pro text",
+  "sf mono",
+  "roboto",
+  "helvetica",
+  "helvetica neue",
+  "arial",
+  "georgia",
+  "times new roman",
+  "courier new",
+  "menlo",
+  "consolas",
+]);
+
+function assertPositiveNumber(value, label) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`Expected a positive number for ${label}, got: ${String(value)}`);
+  }
+  return value;
+}
+
+function assertNonNegativeNumber(value, label) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(`Expected a non-negative number for ${label}, got: ${String(value)}`);
+  }
+  return value;
+}
+
+function normalizeMotion(motion) {
+  if (!isPlainObject(motion)) {
+    throw new Error("DESIGN.md motion must be a mapping");
+  }
+
+  const out = { ...motion };
+
+  if (motion.springs !== undefined) {
+    if (!isPlainObject(motion.springs)) {
+      throw new Error("DESIGN.md motion.springs must be a mapping");
+    }
+    const springs = {};
+    for (const [name, spec] of Object.entries(motion.springs)) {
+      if (!isPlainObject(spec)) {
+        throw new Error(`motion.springs.${name} must be a mapping`);
+      }
+      const normalized = { ...spec };
+      normalized.damping = assertPositiveNumber(spec.damping, `motion.springs.${name}.damping`);
+      normalized.stiffness = assertPositiveNumber(
+        spec.stiffness,
+        `motion.springs.${name}.stiffness`
+      );
+      if (spec.mass !== undefined) {
+        normalized.mass = assertPositiveNumber(spec.mass, `motion.springs.${name}.mass`);
+      }
+      springs[name] = normalized;
+    }
+    out.springs = springs;
+  }
+
+  if (motion.gestures !== undefined) {
+    if (!isPlainObject(motion.gestures)) {
+      throw new Error("DESIGN.md motion.gestures must be a mapping");
+    }
+    const gestures = { ...motion.gestures };
+    if (gestures.pressScale !== undefined) {
+      assertPositiveNumber(gestures.pressScale, "motion.gestures.pressScale");
+      if (gestures.pressScale > 1.2) {
+        throw new Error(
+          `Expected motion.gestures.pressScale <= 1.2, got: ${String(gestures.pressScale)}`
+        );
+      }
+    }
+    if (gestures.swipeCommitRatio !== undefined) {
+      assertPositiveNumber(gestures.swipeCommitRatio, "motion.gestures.swipeCommitRatio");
+      if (gestures.swipeCommitRatio > 1) {
+        throw new Error(
+          `Expected motion.gestures.swipeCommitRatio <= 1, got: ${String(gestures.swipeCommitRatio)}`
+        );
+      }
+    }
+    if (gestures.swipeVelocityPx !== undefined) {
+      assertPositiveNumber(gestures.swipeVelocityPx, "motion.gestures.swipeVelocityPx");
+    }
+    if (gestures.detentHaptic !== undefined && typeof gestures.detentHaptic !== "boolean") {
+      throw new Error(
+        `Expected a boolean for motion.gestures.detentHaptic, got: ${String(gestures.detentHaptic)}`
+      );
+    }
+    out.gestures = gestures;
+  }
+
+  if (motion.layout !== undefined) {
+    if (!isPlainObject(motion.layout)) {
+      throw new Error("DESIGN.md motion.layout must be a mapping");
+    }
+    const layout = { ...motion.layout };
+    if (layout.maxStaggerItems !== undefined) {
+      assertNonNegativeNumber(layout.maxStaggerItems, "motion.layout.maxStaggerItems");
+    }
+    if (layout.staggerStepMs !== undefined) {
+      assertNonNegativeNumber(layout.staggerStepMs, "motion.layout.staggerStepMs");
+    }
+    out.layout = layout;
+  }
+
+  if (motion.scroll !== undefined) {
+    if (!isPlainObject(motion.scroll)) {
+      throw new Error("DESIGN.md motion.scroll must be a mapping");
+    }
+    const scroll = { ...motion.scroll };
+    if (scroll.headerCollapseDistance !== undefined) {
+      assertNonNegativeNumber(
+        scroll.headerCollapseDistance,
+        "motion.scroll.headerCollapseDistance"
+      );
+    }
+    if (scroll.parallaxMaxOffset !== undefined) {
+      assertNonNegativeNumber(scroll.parallaxMaxOffset, "motion.scroll.parallaxMaxOffset");
+    }
+    out.scroll = scroll;
+  }
+
+  if (motion.reducedMotion !== undefined) {
+    if (!isPlainObject(motion.reducedMotion)) {
+      throw new Error("DESIGN.md motion.reducedMotion must be a mapping");
+    }
+    const reducedMotion = { ...motion.reducedMotion };
+    if (reducedMotion.fallbackFadeMs !== undefined) {
+      assertNonNegativeNumber(
+        reducedMotion.fallbackFadeMs,
+        "motion.reducedMotion.fallbackFadeMs"
+      );
+    }
+    out.reducedMotion = reducedMotion;
+  }
+
+  return out;
+}
+
+function hasFontFilesInDir(dirPath, maxDepth = 2) {
+  if (maxDepth < 0 || !fs.existsSync(dirPath)) return false;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (entry.isFile() && /\.(?:ttf|otf)$/i.test(entry.name)) {
+      return true;
+    }
+    if (entry.isDirectory() && maxDepth > 0) {
+      if (hasFontFilesInDir(path.join(dirPath, entry.name), maxDepth - 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Advisory check for Expo / React Native repos: warns when DESIGN.md declares
+ * non-system branded font families without detected font-loading wiring
+ * (`expo-font`, `@expo-google-fonts/*`, app config font plugin, or bundled `.ttf`/`.otf`).
+ */
+function checkFontWiring(cwd, tokens) {
+  const pkgPath = path.join(cwd, "package.json");
+  if (!fs.existsSync(pkgPath)) return [];
+
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  } catch {
+    return [];
+  }
+
+  const allDeps = {
+    ...(pkg.dependencies || {}),
+    ...(pkg.devDependencies || {}),
+  };
+  if (!allDeps.expo && !allDeps["react-native"]) {
+    return [];
+  }
+
+  const declaredFamilies = new Set();
+  for (const spec of Object.values((tokens && tokens.type) || {})) {
+    const raw = (spec && (spec.sourceFontFamily || spec.fontFamily)) || "";
+    const trimmed = String(raw).trim();
+    if (!trimmed) continue;
+    if (SYSTEM_FONT_FAMILIES.has(trimmed.toLowerCase())) continue;
+    declaredFamilies.add(trimmed);
+  }
+
+  if (declaredFamilies.size === 0) return [];
+
+  const depNames = Object.keys(allDeps);
+  const hasFontDep = depNames.some(
+    (name) => name === "expo-font" || name.startsWith("@expo-google-fonts/")
+  );
+  if (hasFontDep) return [];
+
+  const appConfigCandidates = ["app.json", "app.config.js", "app.config.ts", "app.config.cjs"];
+  for (const candidate of appConfigCandidates) {
+    const full = path.join(cwd, candidate);
+    if (!fs.existsSync(full)) continue;
+    try {
+      const content = fs.readFileSync(full, "utf8");
+      if (/expo-font|\.(?:ttf|otf)\b/i.test(content)) {
+        return [];
+      }
+    } catch {
+      // Ignore unreadable config file
+    }
+  }
+
+  const fontDirs = ["assets/fonts", "src/assets/fonts", "fonts", "assets"];
+  for (const rel of fontDirs) {
+    if (hasFontFilesInDir(path.join(cwd, rel), rel === "assets" ? 1 : 2)) {
+      return [];
+    }
+  }
+
+  const list = Array.from(declaredFamilies).sort().join(", ");
+  return [
+    `Declared branded font(s) [${list}] have no detected Expo/RN font loader (expo-font, @expo-google-fonts/*, or bundled .ttf/.otf in assets/fonts/). Native builds will silently fall back to system fonts — wire fonts via expo-font or declare system families in DESIGN.md.`,
+  ];
+}
+
 function normalizeColorMap(map, label) {
   const out = {};
   for (const [key, value] of Object.entries(map)) {
@@ -543,10 +782,7 @@ function compileTokens(input) {
   };
 
   if (motion !== undefined) {
-    if (!isPlainObject(motion)) {
-      throw new Error("DESIGN.md motion must be a mapping");
-    }
-    result.motion = motion;
+    result.motion = normalizeMotion(motion);
   }
 
   return result;
@@ -817,6 +1053,7 @@ function syncDesignTokens(options = {}) {
     }
   }
 
+  const warnings = checkFontWiring(cwd, tokens);
   const ok = contrast.ok && drift.length === 0;
   return {
     ok,
@@ -828,6 +1065,7 @@ function syncDesignTokens(options = {}) {
     contrast,
     drift,
     written,
+    warnings,
     tokens,
   };
 }
@@ -934,6 +1172,7 @@ function runDesignTokensCli(argv = process.argv.slice(2), cwd = process.cwd()) {
             outCssPath: result.outCssPath,
             written: result.written,
             drift: result.drift,
+            warnings: result.warnings,
             contrast: {
               ok: result.contrast.ok,
               checked: result.contrast.checks.length,
@@ -958,6 +1197,12 @@ function runDesignTokensCli(argv = process.argv.slice(2), cwd = process.cwd()) {
       console.error("Design token output drift detected (re-run without --check):");
       for (const file of result.drift) {
         console.error(`  - ${file}`);
+      }
+    }
+
+    if (result.warnings && result.warnings.length > 0) {
+      for (const warning of result.warnings) {
+        console.warn(`Warning: ${warning}`);
       }
     }
 
@@ -991,6 +1236,7 @@ module.exports = {
   validateContrast,
   emitUniwindCss,
   emitStandardCss,
+  checkFontWiring,
   syncDesignTokens,
   runDesignTokensCli,
 };

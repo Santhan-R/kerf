@@ -7,14 +7,19 @@
  * (works natively in both Node 18+ and Bun).
  */
 
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { StringDecoder } = require("node:string_decoder");
 
 const MIN_NINJA_VERSION = "1.12.1";
 const TARGET_NINJA_VERSION = process.env.NINJA_VERSION?.trim() || "1.13.2";
 const DEFAULT_CCACHE_VERSION = process.env.CCACHE_VERSION?.trim() || "4.14.4";
+const PRIVATE_WRAPPER_FLAG = "--__kerf-gradle-wrapper__";
+const MAX_TASK_NAME_LEN = 120;
+const MAX_LINE_LEN = 2048;
+const MAX_SIDE_EVENTS = 2500;
 
 const volumeFsCache = new Map();
 
@@ -42,9 +47,26 @@ function getPortableCcachePath() {
   return path.join(getToolsCacheRoot(), "bin", exe);
 }
 
+function resolveExistingRealPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  let cursor = resolved;
+  while (true) {
+    if (fs.existsSync(cursor)) {
+      try {
+        return fs.realpathSync(cursor);
+      } catch {
+        return cursor;
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return resolved;
+    cursor = parent;
+  }
+}
+
 function getVolumeFileSystem(targetPath) {
   if (process.platform !== "win32" || !targetPath) return null;
-  const resolved = path.resolve(targetPath);
+  const resolved = resolveExistingRealPath(targetPath);
   const driveMatch = resolved.match(/^([A-Za-z]):/);
   if (!driveMatch) return null;
   const driveLetter = driveMatch[1].toUpperCase();
@@ -52,25 +74,58 @@ function getVolumeFileSystem(targetPath) {
 
   let fsName = null;
   try {
-    // Non-elevated Windows check via Get-Volume (works without Admin, unlike fsutil).
-    const res = spawnSync(
+    // Fast non-elevated .NET DriveInfo check (~300ms vs ~4.7s for CIM Get-Volume).
+    const driveRes = spawnSync(
       "powershell",
-      ["-NoProfile", "-Command", `(Get-Volume -DriveLetter '${driveLetter}').FileSystemType`],
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[System.IO.DriveInfo]::new('${driveLetter}').DriveFormat`,
+      ],
       {
         encoding: "utf8",
-        timeout: 4000,
+        timeout: 5000,
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
-    const out = String(res.stdout || "").trim();
-    if (res.status === 0 && out && /^[A-Za-z0-9]+$/.test(out)) {
-      fsName = out;
+    const driveOut = String(driveRes.stdout || "").trim();
+    if (driveRes.status === 0 && driveOut && /^[A-Za-z0-9]+$/.test(driveOut)) {
+      fsName = driveOut;
     }
   } catch {
     fsName = null;
   }
 
-  volumeFsCache.set(driveLetter, fsName);
+  if (!fsName) {
+    try {
+      // Fallback to Get-Volume with generous timeout for virtual/Dev Drive setups.
+      const res = spawnSync(
+        "powershell",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `(Get-Volume -DriveLetter '${driveLetter}').FileSystemType`,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 8000,
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+      const out = String(res.stdout || "").trim();
+      if (res.status === 0 && out && /^[A-Za-z0-9]+$/.test(out)) {
+        fsName = out;
+      }
+    } catch {
+      fsName = null;
+    }
+  }
+
+  if (fsName) {
+    volumeFsCache.set(driveLetter, fsName);
+  }
   return fsName;
 }
 
@@ -579,6 +634,872 @@ function getDefenderExclusionSnippet(projectRoot) {
   return `Add-MpPreference -ExclusionPath ${nonDevDrive.map((p) => `"${p}"`).join(", ")}`;
 }
 
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const TASK_NAME_RE = /^:?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*(?:\[[A-Za-z0-9_,.-]+\])?$/;
+const TASK_LINE_RE =
+  /^> Task\s+(:?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*(?:\[[A-Za-z0-9_,.-]+\])?)(?:\s+(UP-TO-DATE|FROM-CACHE|FAILED|SKIPPED|NO-SOURCE))?\s*$/;
+const SUMMARY_LINE_RE = /(\d+)\s+actionable tasks?:\s*(.+)$/i;
+const WATCH_FS_ERROR_RE =
+  /couldn't add watch|error_invalid_function|unable to watch the file system/i;
+const CCACHE_UNCACHEABLE_IDS = new Set([
+  "autoconf_test",
+  "bad_compiler_arguments",
+  "called_for_link",
+  "called_for_preprocessing",
+  "compile_failed",
+  "compiler_produced_no_output",
+  "compiler_produced_empty_output",
+  "compiler_produced_stdout",
+  "could_not_use_modules",
+  "could_not_use_precompiled_header",
+  "disabled",
+  "multiple_source_files",
+  "no_input_file",
+  "output_to_stdout",
+  "preprocessor_error",
+  "recache",
+  "unsupported_code_directive",
+  "unsupported_compiler_option",
+  "unsupported_environment_variable",
+  "unsupported_source_encoding",
+  "unsupported_source_language",
+]);
+const ALLOWED_STATUS_VALUES = new Set([
+  "start",
+  "progress",
+  "ok",
+  "error",
+  "retry",
+  "executed",
+  "from-cache",
+  "up-to-date",
+  "failed",
+  "skipped",
+  "no-source",
+]);
+const ALLOWED_REASON_VALUES = new Set([
+  "exit-nonzero",
+  "signal",
+  "spawn-error",
+  "watch-fs-error",
+  "watch-fs-fallback",
+  "task-failed",
+  "build-failed",
+]);
+const ALLOWED_CACHE_VALUES = new Set(["ccache", "sccache", "none"]);
+const ALLOWED_STAGE_VALUES = new Set(["gradle", "gradle-task"]);
+const ALLOWED_PROFILE_VALUES = new Set(["enabled", "disabled"]);
+const ALLOWED_CONFIG_CACHE_VALUES = new Set([
+  "reused",
+  "stored",
+  "updated",
+  "discarded",
+  "disabled",
+  "incompatible",
+]);
+
+function stripAnsi(text) {
+  return String(text || "").replace(ANSI_ESCAPE_RE, "");
+}
+
+function sanitizeTaskName(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_TASK_NAME_LEN) return undefined;
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("@")) return undefined;
+  if (!TASK_NAME_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function toNonNegInt(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.round(value);
+}
+
+function sanitizeTraceFields(fields) {
+  if (!fields || typeof fields !== "object") return {};
+  const out = {};
+  if (ALLOWED_STATUS_VALUES.has(fields.status)) out.status = fields.status;
+  if (ALLOWED_REASON_VALUES.has(fields.reason)) out.reason = fields.reason;
+  if (ALLOWED_CACHE_VALUES.has(fields.cache)) out.cache = fields.cache;
+  if (ALLOWED_PROFILE_VALUES.has(fields.profile)) out.profile = fields.profile;
+  else if (typeof fields.profile === "boolean") out.profile = fields.profile ? "enabled" : "disabled";
+  const workers = toNonNegInt(fields.workers);
+  if (workers !== undefined && workers > 0) out.workers = workers;
+  const task = sanitizeTaskName(fields.task);
+  if (task) out.task = task;
+  for (const key of [
+    "executed",
+    "fromCache",
+    "upToDate",
+    "total",
+    "ccacheHits",
+    "ccacheMisses",
+    "ccacheUncacheable",
+    "durationMs",
+  ]) {
+    const val = toNonNegInt(fields[key]);
+    if (val !== undefined) out[key] = val;
+  }
+  if (typeof fields.watchFs === "boolean") out.watchFs = fields.watchFs;
+  if (ALLOWED_CONFIG_CACHE_VALUES.has(fields.configurationCache)) {
+    out.configurationCache = fields.configurationCache;
+  }
+  return out;
+}
+
+function appendJsonlEvent(filePath, stage, fields, timing = null) {
+  if (!filePath || typeof filePath !== "string" || !path.isAbsolute(filePath)) return;
+  try {
+    const safeStage = ALLOWED_STAGE_VALUES.has(stage) ? stage : "gradle";
+    const sanitized = sanitizeTraceFields(fields);
+    const payload = {
+      v: 1,
+      type: "event",
+      ts: new Date().toISOString(),
+      stage: safeStage,
+      ...(timing && typeof timing.elapsedMs === "number" ? { elapsedMs: timing.elapsedMs } : {}),
+      ...(timing && typeof timing.deltaMs === "number" ? { deltaMs: timing.deltaMs } : {}),
+      ...sanitized,
+    };
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.appendFileSync(filePath, `${JSON.stringify(payload)}\n`, "utf8");
+  } catch {
+    // Logging must never break Gradle execution.
+  }
+}
+
+function parsePositiveIntString(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function detectCompilerCacheKind(args, env) {
+  const launcherCandidates = [];
+  if (env && typeof env.ANDROID_COMPILER_LAUNCHER === "string" && env.ANDROID_COMPILER_LAUNCHER.trim()) {
+    launcherCandidates.push(env.ANDROID_COMPILER_LAUNCHER.trim());
+  }
+  if (Array.isArray(args)) {
+    for (const arg of args) {
+      if (typeof arg === "string" && arg.startsWith("-PandroidCompilerLauncher=")) {
+        launcherCandidates.push(arg.slice("-PandroidCompilerLauncher=".length).trim());
+      }
+    }
+  }
+  for (const candidate of launcherCandidates) {
+    const base = path.basename(candidate.replace(/\\/g, "/")).toLowerCase();
+    if (base.includes("ccache")) return "ccache";
+    if (base.includes("sccache")) return "sccache";
+  }
+  return "none";
+}
+
+function inspectGradleArgs(args) {
+  let hasWatchFsFlag = false;
+  let watchFs = null;
+  let explicitWatchFsTrue = false;
+  let hasWorkersFlag = false;
+  let workers = undefined;
+  let hasProfileFlag = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "");
+    if (arg === "--watch-fs") {
+      hasWatchFsFlag = true;
+      watchFs = true;
+      explicitWatchFsTrue = true;
+    } else if (arg === "--no-watch-fs") {
+      hasWatchFsFlag = true;
+      watchFs = false;
+      explicitWatchFsTrue = false;
+    } else if (arg === "-Dorg.gradle.vfs.watch=true") {
+      hasWatchFsFlag = true;
+      watchFs = true;
+      explicitWatchFsTrue = true;
+    } else if (arg === "-Dorg.gradle.vfs.watch=false") {
+      hasWatchFsFlag = true;
+      watchFs = false;
+      explicitWatchFsTrue = false;
+    } else if (arg === "--profile") {
+      hasProfileFlag = true;
+    } else if (arg === "--max-workers") {
+      hasWorkersFlag = true;
+      const next = parsePositiveIntString(args[i + 1]);
+      if (next !== null) workers = next;
+    } else if (arg.startsWith("--max-workers=")) {
+      hasWorkersFlag = true;
+      const parsed = parsePositiveIntString(arg.slice("--max-workers=".length));
+      if (parsed !== null) workers = parsed;
+    } else if (arg.startsWith("-Dorg.gradle.workers.max=")) {
+      hasWorkersFlag = true;
+      const parsed = parsePositiveIntString(arg.slice("-Dorg.gradle.workers.max=".length));
+      if (parsed !== null) workers = parsed;
+    }
+  }
+
+  return { hasWatchFsFlag, watchFs, explicitWatchFsTrue, hasWorkersFlag, workers, hasProfileFlag };
+}
+
+function parseCcacheStatsLog(statsLogPath) {
+  if (!statsLogPath || !fs.existsSync(statsLogPath)) return null;
+  try {
+    const raw = fs.readFileSync(statsLogPath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    let hits = 0;
+    let misses = 0;
+    let uncacheable = 0;
+    let matchedAny = false;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      // Comment lines (`# <input_file>`) carry source paths and must be ignored.
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (trimmed === "direct_cache_hit" || trimmed === "preprocessed_cache_hit") {
+        hits += 1;
+        matchedAny = true;
+      } else if (trimmed === "cache_miss") {
+        misses += 1;
+        matchedAny = true;
+      } else if (CCACHE_UNCACHEABLE_IDS.has(trimmed)) {
+        uncacheable += 1;
+        matchedAny = true;
+      }
+    }
+
+    if (!matchedAny) return null;
+    return {
+      ccacheHits: hits,
+      ccacheMisses: misses,
+      ccacheUncacheable: uncacheable,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function quoteCmdBatchArg(arg) {
+  const str = String(arg);
+  if (/[\0\r\n"%]/.test(str)) {
+    throw new Error("Unsafe Windows Gradle argument");
+  }
+  if (!str) return '""';
+  // Neutralize spaces and cmd.exe metacharacters when invoking gradlew.bat via cmd /d /s /c.
+  if (/[\s"&|<>()^]/.test(str)) {
+    return `"${str}"`;
+  }
+  return str;
+}
+
+function createBoundedLineSplitter(onLine, maxLineLen = MAX_LINE_LEN) {
+  let buffer = "";
+  let dropping = false;
+  let pendingCr = false;
+
+  function emit() {
+    if (buffer.length > 0 || dropping) {
+      onLine(buffer);
+      buffer = "";
+      dropping = false;
+    }
+  }
+
+  return {
+    push(chunk) {
+      for (let i = 0; i < chunk.length; i += 1) {
+        const ch = chunk[i];
+        if (pendingCr) {
+          pendingCr = false;
+          if (ch === "\n") continue;
+        }
+        if (ch === "\r") {
+          emit();
+          pendingCr = true;
+        } else if (ch === "\n") {
+          emit();
+        } else if (!dropping) {
+          if (buffer.length < maxLineLen) {
+            buffer += ch;
+          } else {
+            dropping = true;
+          }
+        }
+      }
+    },
+    flush() {
+      pendingCr = false;
+      emit();
+    },
+  };
+}
+
+function createGradleOutputParser({ onTaskEvent } = {}) {
+  const state = {
+    executed: 0,
+    fromCache: 0,
+    upToDate: 0,
+    total: 0,
+    failed: 0,
+    summarySeen: false,
+    summaryExecuted: 0,
+    summaryFromCache: 0,
+    summaryUpToDate: 0,
+    summaryTotal: 0,
+    sawWatchFsError: false,
+    watchFs: undefined,
+    configurationCache: undefined,
+    lastStartedTask: null,
+  };
+
+  function handleLine(rawLine) {
+    const line = stripAnsi(rawLine).trim();
+    if (!line) return;
+
+    if (WATCH_FS_ERROR_RE.test(line)) {
+      state.sawWatchFsError = true;
+      state.watchFs = false;
+    } else if (/watching the file system is disabled/i.test(line)) {
+      state.watchFs = false;
+    } else if (/watching the file system is configured to be enabled/i.test(line)) {
+      if (!state.sawWatchFsError) state.watchFs = true;
+    }
+
+    if (/reusing configuration cache/i.test(line)) {
+      state.configurationCache = "reused";
+    } else if (/configuration cache entry stored/i.test(line)) {
+      state.configurationCache = "stored";
+    } else if (/configuration cache entry updated/i.test(line)) {
+      state.configurationCache = "updated";
+    } else if (/configuration cache entry discarded/i.test(line)) {
+      state.configurationCache = "discarded";
+    } else if (/configuration cache problems? found/i.test(line)) {
+      if (!state.configurationCache) state.configurationCache = "incompatible";
+    } else if (/consider enabling configuration cache/i.test(line)) {
+      if (!state.configurationCache) state.configurationCache = "disabled";
+    }
+
+    const taskMatch = line.match(TASK_LINE_RE);
+    if (taskMatch) {
+      const task = sanitizeTaskName(taskMatch[1]);
+      if (!task) return;
+      const suffix = taskMatch[2] || "";
+      let status = "executed";
+      if (suffix === "UP-TO-DATE") {
+        status = "up-to-date";
+        state.upToDate += 1;
+        state.total += 1;
+        state.lastStartedTask = null;
+      } else if (suffix === "FROM-CACHE") {
+        status = "from-cache";
+        state.fromCache += 1;
+        state.total += 1;
+        state.lastStartedTask = null;
+      } else if (suffix === "FAILED") {
+        status = "failed";
+        state.failed += 1;
+        if (state.lastStartedTask !== task) {
+          state.total += 1;
+        }
+        state.lastStartedTask = null;
+      } else if (suffix === "SKIPPED") {
+        status = "skipped";
+        state.total += 1;
+        state.lastStartedTask = null;
+      } else if (suffix === "NO-SOURCE") {
+        status = "no-source";
+        state.total += 1;
+        state.lastStartedTask = null;
+      } else {
+        status = "executed";
+        state.executed += 1;
+        state.total += 1;
+        state.lastStartedTask = task;
+      }
+      if (typeof onTaskEvent === "function") {
+        onTaskEvent({ status, task });
+      }
+      return;
+    }
+
+    const summaryMatch = line.match(SUMMARY_LINE_RE);
+    if (summaryMatch) {
+      const total = Number.parseInt(summaryMatch[1], 10);
+      const clause = summaryMatch[2];
+      const execMatch = clause.match(/(\d+)\s+executed/i);
+      const cacheMatch = clause.match(/(\d+)\s+from cache/i);
+      const upToDateMatch = clause.match(/(\d+)\s+up-to-date/i);
+      state.summarySeen = true;
+      state.summaryTotal = Number.isFinite(total) ? total : 0;
+      state.summaryExecuted = execMatch ? Number.parseInt(execMatch[1], 10) : 0;
+      state.summaryFromCache = cacheMatch ? Number.parseInt(cacheMatch[1], 10) : 0;
+      state.summaryUpToDate = upToDateMatch ? Number.parseInt(upToDateMatch[1], 10) : 0;
+    }
+  }
+
+  function getSummary() {
+    const executed = state.summarySeen ? state.summaryExecuted : state.executed;
+    const fromCache = state.summarySeen ? state.summaryFromCache : state.fromCache;
+    const upToDate = state.summarySeen ? state.summaryUpToDate : state.upToDate;
+    const total = state.summarySeen ? state.summaryTotal : state.total;
+    return {
+      executed,
+      fromCache,
+      upToDate,
+      total,
+      sawTaskFailure: state.failed > 0,
+      sawWatchFsError: state.sawWatchFsError,
+      watchFs: state.watchFs,
+      configurationCache: state.configurationCache,
+    };
+  }
+
+  return { handleLine, getSummary };
+}
+
+function writeWrapperSidecar(sidecarPath, data) {
+  if (!sidecarPath) return;
+  try {
+    fs.mkdirSync(path.dirname(sidecarPath), { recursive: true });
+    fs.writeFileSync(sidecarPath, JSON.stringify(data), "utf8");
+  } catch {
+    // Never let diagnostics write failures mask Gradle exit status.
+  }
+}
+
+function runPrivateGradleWrapper(gradleArgs) {
+  const traceFileRaw = process.env.KERF_PRIVATE_TRACE_FILE || "";
+  const traceFile = traceFileRaw && path.isAbsolute(traceFileRaw) ? traceFileRaw : null;
+  const sidecarFile = process.env.KERF_PRIVATE_SIDECAR_FILE || "";
+  const collectSidecarEvents = process.env.KERF_PRIVATE_SIDECAR_EVENTS === "1";
+  const parsedStartMs = Number.parseInt(process.env.KERF_PRIVATE_START_MS || "", 10);
+  const startMs = Number.isFinite(parsedStartMs) && parsedStartMs > 0 ? parsedStartMs : Date.now();
+  let prevEventMs = startMs;
+
+  const gradleEnv = { ...process.env };
+  delete gradleEnv.KERF_PRIVATE_TRACE_FILE;
+  delete gradleEnv.KERF_PRIVATE_SIDECAR_FILE;
+  delete gradleEnv.KERF_PRIVATE_SIDECAR_EVENTS;
+  delete gradleEnv.KERF_PRIVATE_START_MS;
+
+  const sidecarEvents = [];
+  const parser = createGradleOutputParser({
+    onTaskEvent: (ev) => {
+      if (traceFile) {
+        const now = Date.now();
+        const timing = {
+          elapsedMs: Math.max(0, now - startMs),
+          deltaMs: Math.max(0, now - prevEventMs),
+        };
+        prevEventMs = now;
+        appendJsonlEvent(traceFile, "gradle-task", ev, timing);
+      } else if (collectSidecarEvents && sidecarEvents.length < MAX_SIDE_EVENTS) {
+        sidecarEvents.push({ stage: "gradle-task", fields: sanitizeTraceFields(ev) });
+      }
+    },
+  });
+
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
+  const stdoutSplitter = createBoundedLineSplitter((line) => parser.handleLine(line));
+  const stderrSplitter = createBoundedLineSplitter((line) => parser.handleLine(line));
+
+  const safeWrite = (stream, chunk) => {
+    try {
+      if (stream && !stream.destroyed) stream.write(chunk);
+    } catch {
+      // Ignore EPIPE / broken stdout/stderr pipes.
+    }
+  };
+
+  if (process.stdout && typeof process.stdout.on === "function") {
+    process.stdout.on("error", () => {});
+  }
+  if (process.stderr && typeof process.stderr.on === "function") {
+    process.stderr.on("error", () => {});
+  }
+
+  let child;
+  try {
+    if (process.platform === "win32") {
+      const gradlewBat = path.join(process.cwd(), "gradlew.bat");
+      const comspec = gradleEnv.ComSpec || process.env.ComSpec || "cmd.exe";
+      const commandLine = `"${[gradlewBat, ...gradleArgs].map(quoteCmdBatchArg).join(" ")}"`;
+      child = spawn(comspec, ["/d", "/s", "/c", commandLine], {
+        cwd: process.cwd(),
+        env: gradleEnv,
+        stdio: ["inherit", "pipe", "pipe"],
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      const gradlew = path.join(process.cwd(), "gradlew");
+      const cmd = fs.existsSync(gradlew) ? gradlew : "./gradlew";
+      child = spawn(cmd, gradleArgs, {
+        cwd: process.cwd(),
+        env: gradleEnv,
+        stdio: ["inherit", "pipe", "pipe"],
+      });
+    }
+  } catch (err) {
+    const summary = {
+      ...parser.getSummary(),
+      spawnError: true,
+      errorCode: typeof err?.code === "string" ? err.code : undefined,
+      events: collectSidecarEvents ? sidecarEvents : undefined,
+    };
+    writeWrapperSidecar(sidecarFile, summary);
+    process.exitCode = 1;
+    return;
+  }
+
+  const forwardSignal = (sig) => {
+    try {
+      if (child && !child.killed) child.kill(sig);
+    } catch {
+      // Ignore errors forwarding signals to exited child.
+    }
+  };
+  const onSigint = () => forwardSignal("SIGINT");
+  const onSigterm = () => forwardSignal("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  child.stdout.on("data", (chunk) => {
+    safeWrite(process.stdout, chunk);
+    stdoutSplitter.push(stdoutDecoder.write(chunk));
+  });
+  child.stderr.on("data", (chunk) => {
+    safeWrite(process.stderr, chunk);
+    stderrSplitter.push(stderrDecoder.write(chunk));
+  });
+
+  let finished = false;
+  const finish = (code, signal, spawnError) => {
+    if (finished) return;
+    finished = true;
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+
+    stdoutSplitter.push(stdoutDecoder.end());
+    stdoutSplitter.flush();
+    stderrSplitter.push(stderrDecoder.end());
+    stderrSplitter.flush();
+
+    const summary = {
+      ...parser.getSummary(),
+      spawnError: Boolean(spawnError),
+      errorCode: typeof spawnError?.code === "string" ? spawnError.code : undefined,
+      signal: typeof signal === "string" ? signal : null,
+      events: collectSidecarEvents ? sidecarEvents : undefined,
+    };
+    writeWrapperSidecar(sidecarFile, summary);
+
+    if (signal) {
+      try {
+        process.kill(process.pid, signal);
+        return;
+      } catch {
+        process.exitCode = 1;
+        return;
+      }
+    }
+    process.exitCode = typeof code === "number" ? code : 1;
+  };
+
+  child.on("error", (err) => finish(null, null, err));
+  child.on("close", (code, signal) => finish(code, signal, null));
+}
+
+function readWrapperSidecar(sidecarPath) {
+  if (!sidecarPath || !fs.existsSync(sidecarPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(sidecarPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function emitTraceEvent(trace, traceFile, fields, stage = "gradle", timing = null) {
+  const safeStage = ALLOWED_STAGE_VALUES.has(stage) ? stage : "gradle";
+  const sanitized = sanitizeTraceFields(fields);
+  if (trace && typeof trace.event === "function") {
+    try {
+      trace.event(safeStage, sanitized);
+    } catch {
+      // Never let trace callbacks break Gradle invocation.
+    }
+    return;
+  }
+  if (traceFile) {
+    appendJsonlEvent(traceFile, safeStage, sanitized, timing);
+  }
+}
+
+// Task output is interleaved during parallel builds. Only report task durations
+// from Gradle's profile, never from gaps between terminal lines.
+function recordGradleProfile(androidDir, startMs, trace) {
+  if (!trace?.event) return;
+  try {
+    const dir = path.join(androidDir, "build", "reports", "profile");
+    const reports = fs.readdirSync(dir)
+      .filter((name) => /^profile-[\d-]+\.html$/.test(name))
+      .map((name) => path.join(dir, name))
+      .filter((file) => fs.statSync(file).mtimeMs >= startMs);
+    if (reports.length !== 1) return;
+    const html = fs.readFileSync(reports[0], "utf8");
+    const stages = new Map([
+      ["Startup", "gradle-startup"], ["Settings and buildSrc", "gradle-settings"],
+      ["Loading Projects", "gradle-loading"], ["Configuring Projects", "gradle-configuration"],
+      ["Artifact Transforms", "gradle-transforms"], ["Task Execution", "gradle-execution"],
+    ]);
+    const tasks = [];
+    const rows = /<td( class="indentPath")?>([^<]+)<\/td>\s*<td class="numeric">([^<]+)<\/td>/g;
+    for (const [, taskRow, name, time] of html.matchAll(rows)) {
+      const parts = time.trim().match(/^(?:(\d+)h\s*)?(?:(\d+)m\s*)?([\d.]+)s$/);
+      if (!parts) continue;
+      const durationMs = Math.round(((+parts[1] || 0) * 3600 + (+parts[2] || 0) * 60 + Number(parts[3])) * 1000);
+      if (!Number.isFinite(durationMs) || durationMs <= 0) continue;
+      if (taskRow && sanitizeTaskName(name)) tasks.push({ task: name, durationMs });
+      else if (stages.has(name)) trace.event(stages.get(name), { durationMs });
+    }
+    for (const item of tasks.sort((a, b) => b.durationMs - a.durationMs).slice(0, 10)) {
+      trace.event("gradle-task-profile", item);
+    }
+  } catch {
+    // Report layout and destination vary by Gradle version and project.
+  }
+}
+
+function runGradleWithDiagnostics({
+  androidDir,
+  args = [],
+  env = process.env,
+  trace = null,
+  profile = false,
+} = {}) {
+  const resolvedAndroidDir = path.resolve(androidDir || process.cwd());
+  const baseEnv = env && typeof env === "object" ? { ...env } : { ...process.env };
+  const effectiveArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
+
+  const argInfo = inspectGradleArgs(effectiveArgs);
+  let watchFs = argInfo.watchFs;
+  let injectedNoWatchFs = false;
+
+  if (!argInfo.hasWatchFsFlag && process.platform === "win32") {
+    const parentDir = path.dirname(resolvedAndroidDir);
+    if (isDevDrivePath(resolvedAndroidDir) || (parentDir !== resolvedAndroidDir && isDevDrivePath(parentDir))) {
+      // Gradle's native file watcher throws ERROR_INVALID_FUNCTION (error = 1) on Windows ReFS Dev Drives.
+      effectiveArgs.push("--no-watch-fs");
+      watchFs = false;
+      injectedNoWatchFs = true;
+    }
+  }
+
+  const profileEnabled = Boolean(profile) || argInfo.hasProfileFlag;
+  if (profileEnabled && !argInfo.hasProfileFlag) {
+    effectiveArgs.push("--profile");
+  }
+
+  let workers = argInfo.workers;
+  if (!argInfo.hasWorkersFlag) {
+    const envWorkers = parsePositiveIntString(baseEnv.EAK_GRADLE_WORKERS);
+    if (envWorkers !== null) {
+      effectiveArgs.push(`--max-workers=${envWorkers}`);
+      workers = envWorkers;
+    }
+  }
+
+  const cache = detectCompilerCacheKind(effectiveArgs, baseEnv);
+  const traceFile =
+    trace && typeof trace.file === "string" && path.isAbsolute(trace.file) ? trace.file : null;
+  const hasTraceEventFn = Boolean(trace && typeof trace.event === "function");
+
+  const profileToken = profileEnabled ? "enabled" : "disabled";
+  const startMs = Date.now();
+  let lastEmitMs = startMs;
+  const nextTiming = () => {
+    const now = Date.now();
+    const timing = {
+      elapsedMs: Math.max(0, now - startMs),
+      deltaMs: Math.max(0, now - lastEmitMs),
+    };
+    lastEmitMs = now;
+    return timing;
+  };
+
+  emitTraceEvent(
+    trace,
+    traceFile,
+    {
+      status: "start",
+      cache,
+      profile: profileToken,
+      workers,
+      ...(typeof watchFs === "boolean" ? { watchFs } : {}),
+    },
+    "gradle",
+    nextTiming(),
+  );
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "kerf-gradle-diag-"));
+  const sidecarPath = path.join(tempDir, "summary.json");
+  const ownsStatsLog = cache === "ccache" && !String(baseEnv.CCACHE_STATSLOG || "").trim();
+  const statsLogPath = ownsStatsLog
+    ? path.join(tempDir, "ccache-stats.log")
+    : String(baseEnv.CCACHE_STATSLOG || "").trim() || null;
+
+  const isBun = Boolean(process.versions && process.versions.bun);
+  const runOnce = (runArgs) => {
+    try {
+      fs.rmSync(sidecarPath, { force: true });
+    } catch {
+      // Ignore cleanup error before attempt.
+    }
+    const wrapperEnv = {
+      ...baseEnv,
+      ...(ownsStatsLog && statsLogPath ? { CCACHE_STATSLOG: statsLogPath } : {}),
+      ...(traceFile ? { KERF_PRIVATE_TRACE_FILE: traceFile, KERF_PRIVATE_START_MS: String(trace.startedAtMs || startMs) } : {}),
+      KERF_PRIVATE_SIDECAR_FILE: sidecarPath,
+      ...(hasTraceEventFn && !traceFile ? { KERF_PRIVATE_SIDECAR_EVENTS: "1" } : {}),
+    };
+    const nodeArgs = isBun
+      ? ["--no-env-file", __filename, PRIVATE_WRAPPER_FLAG, ...runArgs]
+      : [__filename, PRIVATE_WRAPPER_FLAG, ...runArgs];
+    const res = spawnSync(process.execPath, nodeArgs, {
+      cwd: resolvedAndroidDir,
+      env: wrapperEnv,
+      stdio: "inherit",
+    });
+    const sidecar = readWrapperSidecar(sidecarPath);
+    return { res, sidecar };
+  };
+
+  let finalRes = null;
+  let finalSidecar = null;
+  let ccacheStats = null;
+
+  try {
+    let attempt = runOnce(effectiveArgs);
+    finalRes = attempt.res;
+    finalSidecar = attempt.sidecar;
+
+    if (finalSidecar && Array.isArray(finalSidecar.events) && hasTraceEventFn && !traceFile) {
+      for (const ev of finalSidecar.events) {
+        if (ev && typeof ev === "object" && ev.fields) {
+          emitTraceEvent(trace, null, ev.fields, ev.stage || "gradle-task");
+        } else {
+          emitTraceEvent(trace, null, ev, "gradle-task");
+        }
+      }
+    }
+
+    // Fallback: if ReFS detection missed a watcher failure and user did not force --watch-fs,
+    // retry once with --no-watch-fs so Gradle overrides project/user gradle.properties.
+    const shouldRetryNoWatchFs =
+      finalRes.status !== 0 &&
+      !finalRes.signal &&
+      !finalRes.error &&
+      !injectedNoWatchFs &&
+      !argInfo.explicitWatchFsTrue &&
+      !effectiveArgs.includes("--no-watch-fs") &&
+      Boolean(finalSidecar?.sawWatchFsError);
+
+    if (shouldRetryNoWatchFs) {
+      watchFs = false;
+      emitTraceEvent(
+        trace,
+        traceFile,
+        {
+          status: "retry",
+          reason: "watch-fs-fallback",
+          watchFs: false,
+        },
+        "gradle",
+        nextTiming(),
+      );
+      attempt = runOnce([...effectiveArgs, "--no-watch-fs"]);
+      finalRes = attempt.res;
+      finalSidecar = attempt.sidecar;
+      if (finalSidecar && Array.isArray(finalSidecar.events) && hasTraceEventFn && !traceFile) {
+        for (const ev of finalSidecar.events) {
+          if (ev && typeof ev === "object" && ev.fields) {
+            emitTraceEvent(trace, null, ev.fields, ev.stage || "gradle-task");
+          } else {
+            emitTraceEvent(trace, null, ev, "gradle-task");
+          }
+        }
+      }
+    }
+
+    if (ownsStatsLog && statsLogPath) {
+      ccacheStats = parseCcacheStatsLog(statsLogPath);
+    }
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temp diagnostics & raw ccache statslog.
+    }
+  }
+
+  const durationMs = Math.max(0, Math.round(Date.now() - startMs));
+  const ok = !finalRes?.error && !finalRes?.signal && finalRes?.status === 0;
+  let reason;
+  if (!ok) {
+    if (finalRes?.error || finalSidecar?.spawnError) reason = "spawn-error";
+    else if (finalRes?.signal || finalSidecar?.signal) reason = "signal";
+    else if (finalSidecar?.sawWatchFsError) reason = "watch-fs-error";
+    else if (finalSidecar?.sawTaskFailure) reason = "task-failed";
+    else reason = "exit-nonzero";
+  }
+
+  const effectiveWatchFs =
+    typeof watchFs === "boolean"
+      ? watchFs
+      : typeof finalSidecar?.watchFs === "boolean"
+        ? finalSidecar.watchFs
+        : undefined;
+
+  emitTraceEvent(
+    trace,
+    traceFile,
+    {
+      status: ok ? "ok" : "error",
+      ...(reason ? { reason } : {}),
+      cache,
+      profile: profileToken,
+      ...(workers !== undefined ? { workers } : {}),
+      ...(finalSidecar
+        ? {
+            executed: finalSidecar.executed,
+            fromCache: finalSidecar.fromCache,
+            upToDate: finalSidecar.upToDate,
+            total: finalSidecar.total,
+          }
+        : {}),
+      ...(ccacheStats || {}),
+      ...(typeof effectiveWatchFs === "boolean" ? { watchFs: effectiveWatchFs } : {}),
+      ...(finalSidecar?.configurationCache
+        ? { configurationCache: finalSidecar.configurationCache }
+        : {}),
+      durationMs,
+    },
+    "gradle",
+    nextTiming(),
+  );
+
+  if (ok && profileEnabled) recordGradleProfile(resolvedAndroidDir, startMs, trace);
+  return {
+    status: finalRes?.status ?? null,
+    error: finalRes?.error,
+    signal: finalRes?.signal ?? null,
+  };
+}
+
+if (require.main === module && process.argv[2] === PRIVATE_WRAPPER_FLAG) {
+  runPrivateGradleWrapper(process.argv.slice(3));
+}
+
 module.exports = {
   MIN_NINJA_VERSION,
   TARGET_NINJA_VERSION,
@@ -601,4 +1522,5 @@ module.exports = {
   getCcacheStats,
   ensureAndroidTools,
   getDefenderExclusionSnippet,
+  runGradleWithDiagnostics,
 };

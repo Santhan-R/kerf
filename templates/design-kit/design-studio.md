@@ -53,10 +53,17 @@ Show realistic examples distinguishing:
 - **Dark mode without shadows:** Visually confirm `surface` remains distinguishable from `canvas` and essential borders (`edge`, `line`) stay crisp.
 - **Reduced motion:** Confirm toggles, sheets, and tab switches snap cleanly when OS reduced motion is enabled.
 
+### 7. Motion, Gesture & Haptic Playground
+Verify live choreography against `tokens.motion.*` instead of judging motion from static screenshots:
+- **Spring intent tester:** Trigger `snappy`, `tactile`, `fluid`, and `sheet` presets side-by-side to confirm zero overshoot jank and clean interruption on rapid re-taps.
+- **Signature micro-interactions:** Live interactive samples for the app's active patterns (e.g., sliding segmented pill, swipe-action row with detent haptic, rolling tabular counter, SVG progress ring / morphing icon, TrueSheet detent trigger, or radial theme toggle).
+- **Reduced motion check:** Toggle OS reduced motion and confirm every sample snaps or cross-fades cleanly (`<= fallbackFadeMs`) with zero broken final state.
+
 ## Verification Checklist
 
 - [ ] Every swatch and type role reads directly from compiled `design-tokens.json` (no hardcoded hex duplicates).
 - [ ] Zero clipped labels at `320` width in both light and dark modes.
 - [ ] Zero clipped or overlapping text at enlarged system font scale.
 - [ ] Pressed feedback is unmistakably visible on both light and dark surfaces.
+- [ ] Motion & gesture samples feel snappy, interruptible, and respect OS reduced motion.
 - [ ] All 5 operational collection states are visually distinct.

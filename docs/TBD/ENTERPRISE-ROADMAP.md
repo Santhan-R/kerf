@@ -36,9 +36,9 @@ Catch common build-breakers in <200ms before invoking Gradle:
   - Repo path, installed `kitVersion`, installed modules, count of customized files, count of pending upstream updates.
 - Supports `--json` for automated reporting across 10+ repos.
 
-### 7. Local Build Telemetry (`<EAK_CACHE_DIR>/metrics.jsonl`)
-- Append one local JSONL record per `run` / `apk` / `dev-apk` invocation: `{ ts, slug, cmd, flavor, durationMs, fastPath, ccacheHitRate, apkBytes }`.
-- Zero cloud tracking; add `doctor --stats` to display p50/p90 timings and cache hit rates so regressions after Expo/RN upgrades are immediately visible.
+### 7. Local build history
+- Implemented [per-project JSONL logs and history summaries](../ANDROID-BUILDS.md) for Kerf Android builds.
+- Future work can compare p50/p90 times within the same flavor, architecture and build path. Keep cache hits separate from actual compiles.
 
 ### 8. Optional Modules (`add release-signing`, `add remote-cache`, `add gradle-native`)
 - **`release-signing`**: env-driven Play Store signing config (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) keeping secrets strictly out of git.

@@ -472,6 +472,7 @@ function cmdDiff(parsed) {
     const tag = {
       "up-to-date": "  up-to-date      ",
       "update-available": "↑ update-available",
+      new: "+ new             ",
       customized: "✎ customized      ",
       conflict: "! conflict        ",
       deleted: "✖ deleted         ",

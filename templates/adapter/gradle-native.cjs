@@ -177,12 +177,15 @@ function applyGradleNativePatches(projectRoot = process.cwd(), options = {}) {
         ["kotlin.daemon.jvmargs", kotlinDaemonJvmArgs],
         ["org.gradle.parallel", "true"],
         ["org.gradle.caching", "true"],
-        ["org.gradle.vfs.watch", "true"],
         ["kotlin.incremental", "true"],
         ["kotlin.caching.enabled", "true"],
         ["android.nonTransitiveRClass", "true"],
         ["org.gradle.configuration-cache", configCache.enabled ? "true" : "false"],
       );
+
+      if (typeof gradleOpts.watchFs === "boolean") {
+        entries.push(["org.gradle.vfs.watch", gradleOpts.watchFs ? "true" : "false"]);
+      }
 
       if (
         typeof daemonIdleTimeoutMs === "number" &&

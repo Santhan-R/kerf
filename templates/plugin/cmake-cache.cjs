@@ -2,8 +2,8 @@
  * plugin/cmake-cache.cjs
  *
  * Injects configuration-cache-safe CMake arguments (`-DCMAKE_OBJECT_PATH_MAX=1024`,
- * ccache/sccache launcher via `project.providers`, and `-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp`
- * when ccache is active) into BOTH `android/app/build.gradle` and `android/build.gradle`.
+ * and ccache/sccache launcher via `project.providers`) into BOTH
+ * `android/app/build.gradle` and `android/build.gradle`.
  */
 
 const BLOCK_START = "// @expo-android-kit-cmake-cache-start";
@@ -35,9 +35,6 @@ subprojects { project ->
                         if (compilerLauncher) {
                             def normalizedLauncher = compilerLauncher.replace("\\\\", "/")
                             arguments "-DCMAKE_C_COMPILER_LAUNCHER=\${normalizedLauncher}", "-DCMAKE_CXX_COMPILER_LAUNCHER=\${normalizedLauncher}"
-                            if (normalizedLauncher.toLowerCase().contains("ccache")) {
-                                arguments "-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp"
-                            }
                         }
                     }
                 }
@@ -59,9 +56,6 @@ function buildAppCmakeSnippet(objectPathMax = 1024) {
                 if (compilerLauncher) {
                     def normalizedLauncher = compilerLauncher.replace("\\\\", "/")
                     arguments "-DCMAKE_C_COMPILER_LAUNCHER=\${normalizedLauncher}", "-DCMAKE_CXX_COMPILER_LAUNCHER=\${normalizedLauncher}"
-                    if (normalizedLauncher.toLowerCase().contains("ccache")) {
-                        arguments "-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp"
-                    }
                 }
             }
         }

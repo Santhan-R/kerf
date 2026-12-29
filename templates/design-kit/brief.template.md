@@ -56,6 +56,8 @@ Generate 2–3 genuinely different visual directions before locking tokens (use 
 
 - **Selected Direction:** Concept `A` | `B` | `C`
 - **Why It Won:** (Tie directly to top 3 tasks, most expensive mistake, and density tier)
+- **Motion Character:** `Crisp & Tactile` | `Calm & Fluid` | `Instant Utility` — list 2–3 signature interactions (e.g., sliding pill tabs, swipe-action detent, TrueSheet choreography, rolling tabular counter, morphing state icon, radial theme reveal)
+- **Font Asset Plan (Mobile/Native):** (e.g., `expo-font` config plugin with bundled `.ttf`/`.otf` in `assets/fonts/` or `@expo-google-fonts/*`, plus any `fontAlias` mappings)
 
 ## 7. Anti-Slop Banlist (Must Avoid)
 

@@ -2,9 +2,11 @@
  * lib/cache.cjs
  *
  * Local disk APK cache keyed by `<slug>-<flavor>-<buildType>-<abi>-<fingerprint>.apk`
- * with automatic LRU pruning (max per key + max total MB).
+ * with sidecar metadata verification, safe unknown-fingerprint rejection,
+ * read-only inspection, and automatic LRU pruning (max per key + max total MB).
  */
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { getToolsCacheRoot } = require("./tools.cjs");
@@ -29,6 +31,32 @@ function getCacheLimits() {
   };
 }
 
+function isKnownFingerprint(fingerprint) {
+  if (typeof fingerprint !== "string") return false;
+  const trimmed = fingerprint.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === "unknown") return false;
+  return true;
+}
+
+function hashFileSha256(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const hash = crypto.createHash("sha256");
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+function getSigningIdentity(keystorePath) {
+  const digest = hashFileSha256(keystorePath);
+  return digest ? `sha256:${digest}` : null;
+}
+
 function getBucketPrefix({ slug, flavor, buildType = "debug", abi = "arm64-v8a" }) {
   const safeFlavor = flavor || "default";
   return `${slug}-${safeFlavor}-${buildType}-${abi}-`;
@@ -38,6 +66,119 @@ function getCachedApkPath(meta) {
   const safeFp = (meta.fingerprint || "unknown").slice(0, 16);
   const fileName = `${getBucketPrefix(meta)}${safeFp}.apk`;
   return path.join(getApkCacheDir(), fileName);
+}
+
+function getCachedApkMetaPath(apkPath) {
+  return `${apkPath}.meta.json`;
+}
+
+function readCachedApkMeta(apkPath) {
+  const metaPath = getCachedApkMetaPath(apkPath);
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedApkMeta(apkPath, meta) {
+  const metaPath = getCachedApkMetaPath(apkPath);
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n", "utf8");
+  return metaPath;
+}
+
+function fingerprintsMatch(expectedFp, actualFp) {
+  if (!isKnownFingerprint(expectedFp) || !isKnownFingerprint(actualFp)) {
+    return false;
+  }
+  const exp = expectedFp.trim();
+  const act = actualFp.trim();
+  if (exp === act) return true;
+  if (exp.length >= 16 && act.length >= 16 && exp.slice(0, 16) === act.slice(0, 16)) {
+    // Require exact match only when both sides carry full (>16) hashes.
+    return !(exp.length > 16 && act.length > 16);
+  }
+  return false;
+}
+
+function validateCachedApk(apkPath, expectedMeta, { verifyHash = true } = {}) {
+  if (!isKnownFingerprint(expectedMeta?.fingerprint)) {
+    return { valid: false, reason: "unknown-fingerprint", meta: null, size: 0 };
+  }
+  if (!apkPath || !fs.existsSync(apkPath)) {
+    return { valid: false, reason: "cache-miss", meta: null, size: 0 };
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(apkPath);
+  } catch {
+    return { valid: false, reason: "cache-miss", meta: null, size: 0 };
+  }
+  if (!stat.isFile() || stat.size <= 0) {
+    return { valid: false, reason: "empty-apk", meta: null, size: stat.size || 0 };
+  }
+
+  const meta = readCachedApkMeta(apkPath);
+  if (!meta) {
+    if (expectedMeta.requireMeta || expectedMeta.appId) {
+      return { valid: false, reason: "meta-missing", meta: null, size: stat.size };
+    }
+    if (expectedMeta.signingIdentity) {
+      return { valid: false, reason: "signing-unverified", meta: null, size: stat.size };
+    }
+    return { valid: true, reason: "legacy-filename-hit", meta: null, size: stat.size };
+  }
+
+  if (!isKnownFingerprint(meta.fingerprint)) {
+    return { valid: false, reason: "unknown-fingerprint", meta, size: stat.size };
+  }
+  if (!fingerprintsMatch(expectedMeta.fingerprint, meta.fingerprint)) {
+    return { valid: false, reason: "fingerprint-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.slug && meta.slug && meta.slug !== expectedMeta.slug) {
+    return { valid: false, reason: "slug-mismatch", meta, size: stat.size };
+  }
+  if (
+    expectedMeta.flavor !== undefined &&
+    meta.flavor !== undefined &&
+    (meta.flavor || "") !== (expectedMeta.flavor || "")
+  ) {
+    return { valid: false, reason: "flavor-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.appId && meta.appId !== expectedMeta.appId) {
+    return { valid: false, reason: "package-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.buildType && meta.buildType && meta.buildType !== expectedMeta.buildType) {
+    return { valid: false, reason: "build-type-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.abi && meta.abi && meta.abi !== expectedMeta.abi) {
+    return { valid: false, reason: "abi-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.signingIdentity) {
+    if (!meta.signingIdentity) {
+      return { valid: false, reason: "signing-unverified", meta, size: stat.size };
+    }
+    if (meta.signingIdentity !== expectedMeta.signingIdentity) {
+      return { valid: false, reason: "signing-mismatch", meta, size: stat.size };
+    }
+  }
+  if (Number.isFinite(meta.apkSize) && stat.size !== meta.apkSize) {
+    return { valid: false, reason: "size-mismatch", meta, size: stat.size };
+  }
+  if (expectedMeta.appId && !meta.apkSha256) {
+    return { valid: false, reason: "missing-apk-hash", meta, size: stat.size };
+  }
+  if (verifyHash && meta.apkSha256) {
+    const actualHash = hashFileSha256(apkPath);
+    if (!actualHash || actualHash !== meta.apkSha256) {
+      return { valid: false, reason: "corrupt-apk", meta, size: stat.size };
+    }
+  }
+
+  return { valid: true, reason: "verified-cache-hit", meta, size: stat.size };
 }
 
 function listCachedApks() {
@@ -59,6 +200,11 @@ function listCachedApks() {
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+function removeCachedEntry(apkPath) {
+  fs.rmSync(apkPath, { force: true });
+  fs.rmSync(getCachedApkMetaPath(apkPath), { force: true });
+}
+
 function pruneApkCache({ keepPath = null, bucketPrefix = null } = {}) {
   const { maxTotalBytes, maxPerBucket } = getCacheLimits();
   const removed = [];
@@ -70,7 +216,7 @@ function pruneApkCache({ keepPath = null, bucketPrefix = null } = {}) {
     const bucketFiles = files.filter((f) => f.name.startsWith(bucketPrefix));
     for (const stale of bucketFiles.slice(maxPerBucket)) {
       if (keepPath && path.resolve(stale.path) === path.resolve(keepPath)) continue;
-      fs.rmSync(stale.path, { force: true });
+      removeCachedEntry(stale.path);
       removed.push(stale);
     }
     if (removed.length > 0) {
@@ -83,7 +229,7 @@ function pruneApkCache({ keepPath = null, bucketPrefix = null } = {}) {
   for (let i = files.length - 1; i >= 0 && totalBytes > maxTotalBytes; i -= 1) {
     const candidate = files[i];
     if (keepPath && path.resolve(candidate.path) === path.resolve(keepPath)) continue;
-    fs.rmSync(candidate.path, { force: true });
+    removeCachedEntry(candidate.path);
     totalBytes -= candidate.size;
     removed.push(candidate);
   }
@@ -92,12 +238,37 @@ function pruneApkCache({ keepPath = null, bucketPrefix = null } = {}) {
 }
 
 function saveApkToCache(sourceApkPath, meta) {
-  if (!fs.existsSync(sourceApkPath)) {
+  if (!meta || !isKnownFingerprint(meta.fingerprint)) {
+    return null;
+  }
+  if (!sourceApkPath || !fs.existsSync(sourceApkPath)) {
     return null;
   }
   const dest = getCachedApkPath(meta);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(sourceApkPath, dest);
+
+  const stat = fs.statSync(dest);
+  const sidecar = {
+    version: 1,
+    slug: meta.slug || "",
+    flavor: meta.flavor || "",
+    appId: meta.appId || null,
+    buildType: meta.buildType || "debug",
+    abi: meta.abi || "arm64-v8a",
+    fingerprint: meta.fingerprint.trim(),
+    shortFingerprint: meta.fingerprint.trim().slice(0, 16),
+    signingIdentity: meta.signingIdentity || null,
+    apkSize: stat.size,
+    apkSha256: hashFileSha256(dest),
+    savedAt: new Date().toISOString(),
+  };
+  try {
+    writeCachedApkMeta(dest, sidecar);
+  } catch {
+    // Non-fatal
+  }
+
   const now = new Date();
   try {
     fs.utimesSync(dest, now, now);
@@ -108,15 +279,36 @@ function saveApkToCache(sourceApkPath, meta) {
   return dest;
 }
 
-function findCachedApk(meta) {
+function inspectCachedApk(meta, { verifyHash = false } = {}) {
+  if (!meta || !isKnownFingerprint(meta.fingerprint)) {
+    return { hit: false, path: null, reason: "unknown-fingerprint", meta: null, size: 0 };
+  }
   const dest = getCachedApkPath(meta);
-  if (!fs.existsSync(dest)) return null;
-  // Touch mtime for LRU freshness.
-  const now = new Date();
-  try {
-    fs.utimesSync(dest, now, now);
-  } catch {
-    // Non-fatal
+  const check = validateCachedApk(dest, meta, { verifyHash });
+  return {
+    hit: check.valid,
+    path: check.valid ? dest : null,
+    reason: check.reason,
+    meta: check.meta,
+    size: check.size,
+  };
+}
+
+function findCachedApk(meta, { touch = true, verifyHash = true } = {}) {
+  if (!meta || !isKnownFingerprint(meta.fingerprint)) {
+    return null;
+  }
+  const dest = getCachedApkPath(meta);
+  const check = validateCachedApk(dest, meta, { verifyHash });
+  if (!check.valid) return null;
+  if (touch) {
+    // Touch mtime for LRU freshness.
+    const now = new Date();
+    try {
+      fs.utimesSync(dest, now, now);
+    } catch {
+      // Non-fatal
+    }
   }
   return dest;
 }
@@ -140,7 +332,14 @@ function purgeApkCache() {
 module.exports = {
   getApkCacheDir,
   getCacheLimits,
+  isKnownFingerprint,
+  hashFileSha256,
+  getSigningIdentity,
   getCachedApkPath,
+  getCachedApkMetaPath,
+  readCachedApkMeta,
+  validateCachedApk,
+  inspectCachedApk,
   saveApkToCache,
   findCachedApk,
   pruneApkCache,

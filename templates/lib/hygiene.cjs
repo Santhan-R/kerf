@@ -544,9 +544,18 @@ function checkAssets(projectRoot, config, findings) {
         }
       }
 
-      // Unused asset check
+      // Unused asset check (including directory bundles referenced in app.json, e.g. assets/expo.icon)
+      let referencedByAppJson = appJsonRefs.has(rel);
+      if (!referencedByAppJson) {
+        for (const ref of appJsonRefs) {
+          if (rel.startsWith(`${ref}/`)) {
+            referencedByAppJson = true;
+            break;
+          }
+        }
+      }
       const isReferenced =
-        appJsonRefs.has(rel) ||
+        referencedByAppJson ||
         corpus.includes(rel) ||
         corpus.includes(`/${base}`) ||
         corpus.includes(`"${base}"`) ||
@@ -613,7 +622,38 @@ function checkAssets(projectRoot, config, findings) {
   }
 }
 
-function checkMetroConfig(projectRoot, findings) {
+function checkRngGestureHandlerInit(projectRoot, config, hasInlineRequires, findings) {
+  if (!hasInlineRequires) return;
+  const pkg = readJsonSafe(path.join(projectRoot, "package.json"));
+  const rnghVersion =
+    pkg?.dependencies?.["react-native-gesture-handler"] ||
+    pkg?.devDependencies?.["react-native-gesture-handler"] ||
+    "";
+  // RNGH v3+ reads globalThis._RNGH_MODULE_ID when GestureHandlerRootView attaches on Android Fabric.
+  if (!/^[~^]?[3-9]\./.test(String(rnghVersion).trim())) return;
+
+  const srcDir = config.srcDir || "src";
+  for (const name of ["_layout.tsx", "_layout.jsx", "_layout.ts", "_layout.js"]) {
+    const layoutPath = path.join(projectRoot, srcDir, "app", name);
+    if (!fs.existsSync(layoutPath)) continue;
+    const content = fs.readFileSync(layoutPath, "utf8");
+    if (!/<GestureHandlerRootView\b/.test(content)) return;
+    if (/RNGestureHandlerModule/.test(content)) return;
+    if (isWaived(content, 1, "rngh-inline-requires-init")) return;
+    findings.push({
+      rule: "rngh-inline-requires-init",
+      severity: "critical-warn",
+      file: toRel(projectRoot, layoutPath),
+      line: 1,
+      message:
+        "Metro `inlineRequires: true` + `react-native-gesture-handler` v3+ can crash Android startup (`Tried to access a non-existent registry`) unless `RNGestureHandlerModule` is initialized before `<GestureHandlerRootView>` attaches.",
+      fix: 'Add `if (Platform.OS !== "web") { TurboModuleRegistry.get("RNGestureHandlerModule"); }` at module scope in root `_layout.tsx`.',
+    });
+    return;
+  }
+}
+
+function checkMetroConfig(projectRoot, config, findings) {
   const metroPath = path.join(projectRoot, "metro.config.js");
   if (!fs.existsSync(metroPath)) return;
   const content = fs.readFileSync(metroPath, "utf8");
@@ -626,9 +666,10 @@ function checkMetroConfig(projectRoot, findings) {
       file: "metro.config.js",
       line: 1,
       message: "Metro `inlineRequires: true` is not enabled.",
-      fix: "Wrap config with `withExpoAndroidKitMetro` from `./tools/android-kit/metro.cjs` or enable `inlineRequires: true`.",
+      fix: "Wrap config with `withExpoAndroidKitMetro` from `./tools/kerf/metro.cjs` or enable `inlineRequires: true`.",
     });
   }
+  checkRngGestureHandlerInit(projectRoot, config, hasInlineRequires, findings);
 }
 
 function runHygieneCheck(
@@ -648,7 +689,7 @@ function runHygieneCheck(
   }
 
   checkAssets(projectRoot, config, findings);
-  checkMetroConfig(projectRoot, findings);
+  checkMetroConfig(projectRoot, config, findings);
 
   const errors = findings.filter((f) => f.severity === "error");
   const criticalWarnings = findings.filter((f) => f.severity === "critical-warn");

@@ -49,7 +49,8 @@
 - [ ] No purple/neon default gradients chosen without a domain reason.
 - [ ] Primary task sits visibly ahead of summary cards or decorative heroes.
 - [ ] Status states distinguish **zero**, **pending**, **stale**, and **unavailable**.
-- [ ] Typography pairing is intentional (heading character vs. legible body/tabular numerals).
+- [ ] Typography pairing is intentional (heading character vs. legible body/tabular numerals) and bundled font-loading strategy is planned for native targets.
+- [ ] Motion character (`Crisp & Tactile` / `Calm & Fluid` / `Instant Utility`) and 2–3 signature micro-interactions are named so Stage 3 doesn't fall back to bare fade-ins.
 
 ## Required Output Artifacts
 

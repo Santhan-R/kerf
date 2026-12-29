@@ -1,9 +1,14 @@
 /**
  * metro.cjs
  *
- * Zero-dependency Metro config helper for expo-android-kit (owned by your repo).
+ * Zero-dependency Metro config helper for kerf (owned by your repo).
  * Enforces `inlineRequires: true` and standard directory `blockList` exclusions
  * while composing cleanly with existing `getTransformOptions` and `blockList`.
+ *
+ * Note: When using `react-native-gesture-handler` v3+ with `inlineRequires: true`,
+ * eagerly initialize `TurboModuleRegistry.get("RNGestureHandlerModule")` at module
+ * scope in root `_layout.tsx` so `globalThis._RNGH_MODULE_ID` is set before
+ * `<GestureHandlerRootView>` attaches on Android Fabric.
  */
 
 const DEFAULT_EXCLUDED_DIRS = [

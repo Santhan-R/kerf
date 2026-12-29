@@ -15,6 +15,7 @@ const {
   validateContrast,
   emitUniwindCss,
   emitStandardCss,
+  checkFontWiring,
   syncDesignTokens,
 } = require("../templates/design-tokens/index.cjs");
 
@@ -50,6 +51,13 @@ test("DESIGN.template.md compiles cleanly and passes all WCAG 2.1 checks", () =>
   assert.equal(tokens.type.body.fontWeight, 400);
   assert.equal(tokens.type.body.lineHeight, 22);
   assert.equal(tokens.motion.normalMs, 180);
+  assert.equal(tokens.motion.springs.snappy.stiffness, 380);
+  assert.equal(tokens.motion.springs.sheet.damping, 30);
+  assert.equal(tokens.motion.gestures.pressScale, 0.975);
+  assert.equal(tokens.motion.gestures.detentHaptic, true);
+  assert.equal(tokens.motion.layout.maxStaggerItems, 6);
+  assert.equal(tokens.motion.scroll.headerCollapseDistance, 96);
+  assert.equal(tokens.motion.reducedMotion.strategy, "snap");
 
   const contrast = validateContrast(tokens.colors);
   assert.equal(
@@ -469,6 +477,103 @@ test("design-tokens CLI auto-detects css target when marker block exists without
       outCssPath: uniwindFile,
     });
     assert.equal(autoUniwind.target, "uniwind");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("compileTokens validates structured motion contract and rejects invalid spring/gesture values", () => {
+  const base = {
+    colors: {
+      light: { canvas: "#ffffff" },
+      dark: { canvas: "#111111" },
+    },
+  };
+
+  assert.throws(
+    () =>
+      compileTokens({
+        ...base,
+        motion: { springs: { snappy: { damping: -5, stiffness: 300 } } },
+      }),
+    /motion\.springs\.snappy\.damping/
+  );
+
+  assert.throws(
+    () =>
+      compileTokens({
+        ...base,
+        motion: { gestures: { swipeCommitRatio: 1.5 } },
+      }),
+    /motion\.gestures\.swipeCommitRatio/
+  );
+
+  assert.throws(
+    () =>
+      compileTokens({
+        ...base,
+        motion: { gestures: { detentHaptic: "yes" } },
+      }),
+    /motion\.gestures\.detentHaptic/
+  );
+});
+
+test("checkFontWiring warns on Expo/RN repos with branded fonts and stays silent when wired or non-RN", () => {
+  const dir = makeTempDir("kerf-font-wiring-");
+  try {
+    const designFile = path.join(dir, "DESIGN.md");
+    const outJson = path.join(dir, "tokens.json");
+    fs.copyFileSync(DESIGN_TEMPLATE_PATH, designFile);
+    const tokens = compileTokens(fs.readFileSync(designFile, "utf8"));
+
+    // No package.json -> no warning
+    assert.deepEqual(checkFontWiring(dir, tokens), []);
+
+    // Web package.json -> no warning
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name: "web-app", dependencies: { react: "19.0.0" } }),
+      "utf8"
+    );
+    assert.deepEqual(checkFontWiring(dir, tokens), []);
+
+    // Expo repo without font loader or font assets -> emits advisory warning (exit 0 on sync)
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name: "expo-app", dependencies: { expo: "~54.0.0" } }),
+      "utf8"
+    );
+    const warnings = checkFontWiring(dir, tokens);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Inter/);
+    assert.match(warnings[0], /Plus Jakarta Sans/);
+
+    const cliRes = spawnSync(
+      process.execPath,
+      [TOKENS_CLI_PATH, "--design", designFile, "--target", "json", "--out-json", outJson, "--json"],
+      { cwd: dir, encoding: "utf8" }
+    );
+    assert.equal(cliRes.status, 0);
+    const summary = JSON.parse(cliRes.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.warnings.length, 1);
+
+    // Adding a bundled .ttf under assets/fonts silences the warning
+    fs.mkdirSync(path.join(dir, "assets", "fonts"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "assets", "fonts", "Inter-Regular.ttf"), "fake-ttf");
+    assert.deepEqual(checkFontWiring(dir, tokens), []);
+
+    // Removing the font file and adding expo-font dependency also silences the warning
+    fs.rmSync(path.join(dir, "assets"), { recursive: true, force: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({
+        name: "expo-app",
+        dependencies: { expo: "~54.0.0", "expo-font": "~14.0.0" },
+      }),
+      "utf8"
+    );
+    assert.deepEqual(checkFontWiring(dir, tokens), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

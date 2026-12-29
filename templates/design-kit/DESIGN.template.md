@@ -109,10 +109,43 @@ rounded:
 motion:
   fastMs: 120
   normalMs: 180
-  panelInMs: 210
+  panelInMs: 220
   panelOutMs: 160
   springDamping: 26
   springStiffness: 320
+  springs:
+    snappy:
+      damping: 22
+      stiffness: 380
+      mass: 0.8
+    tactile:
+      damping: 26
+      stiffness: 320
+      mass: 1
+    fluid:
+      damping: 28
+      stiffness: 220
+      mass: 1
+    sheet:
+      damping: 30
+      stiffness: 280
+      mass: 1
+  gestures:
+    pressScale: 0.975
+    swipeCommitRatio: 0.35
+    swipeVelocityPx: 700
+    detentHaptic: true
+  layout:
+    enabled: true
+    preset: tactile
+    maxStaggerItems: 6
+    staggerStepMs: 35
+  scroll:
+    headerCollapseDistance: 96
+    parallaxMaxOffset: 24
+  reducedMotion:
+    strategy: snap
+    fallbackFadeMs: 100
 ---
 
 # Product Design System
@@ -196,9 +229,22 @@ above another. Verify boundaries in dark mode with shadows disabled.
 
 ## Motion & Performance Gate
 
-Prefer transforms and opacity on the UI thread. Interruptible taps retarget
-from the current position; reduced motion snaps cleanly to the final state.
+Prefer UI-thread `transform`, `opacity`, `interpolateColor`, and Reanimated
+`useAnimatedProps` / `LinearTransition.springify()` over JS-thread layout
+changes. Interruptible taps and gestures retarget from the current position;
+reduced motion snaps cleanly (or cross-fades within `reducedMotion.fallbackFadeMs`).
 Never block a state commit on animation completion.
+
+| Intent Token | Spring (`damping` / `stiffness` / `mass`) | Primary Use |
+| --- | --- | --- |
+| `motion.springs.snappy` | `22 / 380 / 0.8` | Press compression (`pressScale`), toggles, icon morphs, rolling numeric counters |
+| `motion.springs.tactile` | `26 / 320 / 1.0` | Sliding pill indicators, swipe-action settle, layout reorder/filter transitions |
+| `motion.springs.fluid` | `28 / 220 / 1.0` | SVG progress rings, multi-part state reveals, shared-axis transitions |
+| `motion.springs.sheet` | `30 / 280 / 1.0` | Native bottom sheets (`TrueSheet`), drawers, modal detents (zero annoying bounce) |
+
+Pair physical haptics with gesture detents (`detentHaptic: true`) and cap list
+staggering to `maxStaggerItems` (`<= 6`) on user-triggered updates only (never
+stagger initial mount of long feeds or run idle infinite loops at rest).
 
 | Gate | Requirement |
 | --- | --- |

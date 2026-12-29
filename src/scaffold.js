@@ -372,6 +372,9 @@ function wirePackageJsonScripts(
     desired["android:usb"] = `${invoke} run --usb`;
     desired["android:wifi"] = `${invoke} wifi`;
     desired["android:doctor"] = `${invoke} doctor`;
+    desired["android:history"] = `${invoke} history`;
+    desired["android:explain"] = `${invoke} run --explain`;
+    if (modules.includes("expo-plugin")) desired["android:metro"] = `${invoke} metro`;
     desired["android:open"] = `${invoke} open`;
     desired["build:apk"] = `${invoke} apk`;
     desired["build:dev-apk"] = `${invoke} dev-apk`;
@@ -548,7 +551,16 @@ function diffProject(projectRoot = process.cwd(), { dir = null, modules = null }
   const filterModules = modules && modules.length > 0 ? new Set(expandModules(modules)) : null;
 
   const entries = [];
-  for (const [relFile, meta] of Object.entries(manifest.files || {})) {
+  // An older manifest cannot list a module's newly introduced helpers. Treat
+  // untracked files as conflicts unless they already match the template.
+  const files = new Map(Object.entries(manifest.files || {}));
+  for (const name of manifest.modules || []) {
+    const moduleName = MODULE_ALIASES[name] || name;
+    for (const file of MODULES[moduleName]?.files || []) {
+      if (!files.has(file)) files.set(file, { module: moduleName, incoming: true });
+    }
+  }
+  for (const [relFile, meta] of files) {
     const normalizedModule = MODULE_ALIASES[meta.module] || meta.module;
     if (filterModules && !filterModules.has(meta.module) && !filterModules.has(normalizedModule)) {
       continue;
@@ -559,6 +571,14 @@ function diffProject(projectRoot = process.cwd(), { dir = null, modules = null }
     if (!fs.existsSync(templatePath)) continue;
 
     const templateHash = hashFile(templatePath);
+    if (meta.incoming) {
+      const localHash = fs.existsSync(localPath) ? hashFile(localPath) : null;
+      entries.push({
+        file: relFile, module: meta.module, templateHash, localHash,
+        status: !localHash || localHash === templateHash ? "new" : "conflict",
+      });
+      continue;
+    }
     if (!fs.existsSync(localPath)) {
       entries.push({ file: relFile, module: meta.module, status: "deleted", templateHash });
       continue;
@@ -615,10 +635,12 @@ function updateProject(
     const srcPath = path.join(TEMPLATES_ROOT, entry.file);
     const dstPath = path.join(projectRoot, targetDir, entry.file);
 
-    if (entry.status === "update-available" || entry.status === "deleted") {
+    if (entry.status === "new" || entry.status === "update-available" || entry.status === "deleted") {
       if (!dryRun) {
         fs.mkdirSync(path.dirname(dstPath), { recursive: true });
-        fs.copyFileSync(srcPath, dstPath);
+        if (entry.status !== "new" || !entry.localHash) {
+          fs.copyFileSync(srcPath, dstPath, entry.status === "new" ? fs.constants.COPYFILE_EXCL : 0);
+        }
         manifest.files[entry.file] = { sha256: entry.templateHash, module: entry.module };
       }
       actions.push({ file: entry.file, action: dryRun ? "would-update" : "updated" });

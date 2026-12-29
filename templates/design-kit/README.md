@@ -10,7 +10,7 @@ It replaces vague role summaries and conflicting skill prompts with a concrete 3
 | --- | --- | --- |
 | **Layer A — Upstream Specialist Skills** | Live skills installed into `.agents/skills/` from their original GitHub repos (`mobile-default` / `web-default`, plus optional `design-craft`, `editorial-visuals`, `motion-video`, `3d-production`, and `expo-ui` packs). | Loaded selectively per task under [PRECEDENCE.md](PRECEDENCE.md). |
 | **Layer B — Executable 4-Stage Pipeline** | [WORKFLOW.md](WORKFLOW.md), [stages/](stages/01-discovery.md), [DESIGN.template.md](DESIGN.template.md), [brief.template.md](brief.template.md), [design-studio.md](design-studio.md), [handoff.md](handoff.md), `design-tokens/index.cjs`, and [check.cjs](check.cjs). | Every product design, token change, screen build, and release verification. |
-| **Layer C — Focused Surface-Aware References** | [references/craft-toolbox.md](references/craft-toolbox.md) (all projects), [references/web-inspiration.md](references/web-inspiration.md) (web/PWA/Electron/Tauri Stage 1), [references/web-motion-stack.md](references/web-motion-stack.md) (web/PWA/Electron/Tauri Stage 3), [references/media-3d-stack.md](references/media-3d-stack.md) (on-demand video/3D), indexed by [references/resources.md](references/resources.md). | Triggered automatically by stage and surface; never dump all references into routine UI coding context. |
+| **Layer C — Focused Surface-Aware References** | [references/craft-toolbox.md](references/craft-toolbox.md) (all projects), [references/mobile-motion-stack.md](references/mobile-motion-stack.md) (mobile/RN/native Stage 3), [references/web-inspiration.md](references/web-inspiration.md) (web/PWA/Electron/Tauri Stage 1), [references/web-motion-stack.md](references/web-motion-stack.md) (web/PWA/Electron/Tauri Stage 3), [references/media-3d-stack.md](references/media-3d-stack.md) (on-demand video/3D), indexed by [references/resources.md](references/resources.md). | Triggered automatically by stage and surface; never dump all references into routine UI coding context. |
 
 ## Files in This Kit
 
@@ -29,6 +29,7 @@ It replaces vague role summaries and conflicting skill prompts with a concrete 3
 - `references/` — Surface-aware, anti-slop reference guides:
   - [resources.md](references/resources.md) (concise index + `kerf skills packs`)
   - [craft-toolbox.md](references/craft-toolbox.md) (active anti-slop engine for all surfaces)
+  - [mobile-motion-stack.md](references/mobile-motion-stack.md) (`expo-mobile | mobile-rn | native-android | native-ios` Stage 3)
   - [web-inspiration.md](references/web-inspiration.md) (`web | pwa | electron | tauri` Stage 1)
   - [web-motion-stack.md](references/web-motion-stack.md) (`web | pwa | electron | tauri` Stage 3)
   - [media-3d-stack.md](references/media-3d-stack.md) (on-demand 3D & video production)

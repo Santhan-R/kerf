@@ -14,8 +14,8 @@ This document explains every build-speed, binary-size, runtime-quality, and disk
 **What `kerf` does:**
 - **Auto-bootstraps portable `ccache` v4.14.4** via built-in `fetch()` into `<EAK_CACHE_DIR>/bin/` (no Scoop/Chocolatey/Homebrew required; respects system `ccache` on `PATH` if already installed).
 - **Injects into BOTH `:app` (`android/app/build.gradle`) and `subprojects` (`android/build.gradle`)** using configuration-cache-safe `project.providers.gradleProperty(...)`.
-- **Enables Clang PCH caching:** passes `-DCMAKE_CXX_FLAGS_INIT=-fno-pch-timestamp` and `CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime`.
-- **Enables cross-repo sharing:** sets `CCACHE_NOHASHDIR=true` and `CCACHE_BASEDIR=<projectRoot>`, normalizing source paths relative to the repo so compiling the same native library across multiple repos hits the same warm `ccache`.
+- Kerf leaves Clang PCH flags to the native library. The bare `-fno-pch-timestamp` option is invalid for the Clang driver.
+- `CCACHE_NOHASHDIR=true` and `CCACHE_BASEDIR=<projectRoot>` help reuse compilation results. Embedded absolute paths, flags and generated headers can still cause misses. Check [per-build evidence](ANDROID-BUILDS.md) before tuning.
 
 **Tuning env vars:**
 - `CCACHE_DIR` — shared cache directory across all repos (recommended: on a Dev Drive / fast SSD).
@@ -34,7 +34,7 @@ This document explains every build-speed, binary-size, runtime-quality, and disk
   - Uses **`kotlin.daemon.jvmargs`** (the top-level property Kotlin Gradle Plugin actually reads, not the ignored `kotlin.daemon.jvm.options` key, which `kerf` removes automatically) so `KotlinCompileDaemon` does not silently inherit Gradle's full heap.
 - `org.gradle.daemon.idletimeout=600000` — shuts down idle Gradle daemons after 10 minutes instead of the 3-hour default.
 - Run `android:stop-daemons` (`cli.cjs stop-daemons`, or `--all` to also terminate lingering `GradleDaemon` / `KotlinCompileDaemon` Java processes without touching Android Studio) to reclaim Java RAM immediately.
-- `org.gradle.parallel=true`, `org.gradle.caching=true`, `org.gradle.vfs.watch=true`
+- `org.gradle.parallel=true`, `org.gradle.caching=true`. Kerf uses `--no-watch-fs` on Windows ReFS volumes.
 - `kotlin.incremental=true`, `kotlin.caching.enabled=true` — lets Kotlin compile tasks hit Gradle's local build cache across branches and `clean` runs.
 - `android.nonTransitiveRClass=true` — shrinks generated `R` classes and speeds up resource compilation.
 - **AGP unused feature trimming** (`disableUnusedBuildFeatures: true` by default):
@@ -65,10 +65,9 @@ Modern Android devices and Google Play requirements mandate 16 KB ELF alignment 
 
 ## 5. Flavor-Invariant Prebuild & Device-Installed Fingerprint Skip (`lib/fingerprint.cjs` + `lib/adb.cjs`)
 
-**Three fast-path layers on `cli.cjs run`:**
-1. **Prebuild skip:** Computes `@expo/fingerprint` with normalized `APP_ENV=dev` (stripping `EXPO_PUBLIC_API_*`) and compares against `android/.expo-native-fingerprint`. Switching `dev <-> local <-> uat <-> prod` never re-runs `expo prebuild`.
-2. **Device-installed skip (Fast Path 1):** Checks `pm path <appId>` + `dumpsys package <appId>` (and a `lastUpdateTime`-verified local ledger in `<EAK_CACHE_DIR>/device-state.json` for Android 14–17 where `dumpsys` omits `<meta-data>`). If the exact native fingerprint is already on the phone, **Gradle and `adb install` are skipped completely** — the app launches and Metro starts in ~1–2 seconds.
-3. **Local APK disk cache (Fast Path 2):** If the device doesn't have the APK (e.g. a second phone, emulator, or uninstalled app), checks `<EAK_CACHE_DIR>/apk-cache/` and installs with `adb install --fastdeploy -r -d` (automatic fallback to standard install).
+1. Kerf combines Expo's Android sources with local native inputs, including static flags, patches and build plugins. It normalizes the dev environment for projects that use Gradle flavors. This local key is separate from Expo Updates runtime versioning.
+2. `run` checks for a compatible installed client, then a verified cached debug APK. A hit skips native tool setup, prebuild and Gradle. The installed path also skips installation.
+3. On a miss, Kerf compares the local native stamp before generating the Android project. It recomputes the fingerprint after generation. Failed fingerprinting prevents binary reuse. See [Android build history](ANDROID-BUILDS.md) for profiling and troubleshooting.
 
 ---
 

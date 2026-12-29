@@ -177,6 +177,8 @@ function buildMobileDefaultMockRepos(commitSuffix = "v1") {
   const tasteCommit = `11111111111111111111111111111111111111${commitSuffix === "v1" ? "01" : "02"}`;
   const imgCommit = `22222222222222222222222222222222222222${commitSuffix === "v1" ? "01" : "02"}`;
   const expoCommit = `33333333333333333333333333333333333333${commitSuffix === "v1" ? "01" : "02"}`;
+  const emilCommit = `44444444444444444444444444444444444444${commitSuffix === "v1" ? "01" : "02"}`;
+  const feelCommit = `55555555555555555555555555555555555555${commitSuffix === "v1" ? "01" : "02"}`;
 
   const tasteTar = buildTarGz([
     { path: `taste-skill-${tasteCommit}/README.md`, content: "# taste\n" },
@@ -236,12 +238,28 @@ function buildMobileDefaultMockRepos(commitSuffix = "v1") {
     },
   ]);
 
+  const emilTar = buildTarGz([
+    {
+      path: `skills-${emilCommit}/SKILL.md`,
+      content: `# emil-skills ${commitSuffix}\n`,
+    },
+  ]);
+
+  const feelTar = buildTarGz([
+    {
+      path: `make-interfaces-feel-better-${feelCommit}/SKILL.md`,
+      content: `# make-interfaces-feel-better ${commitSuffix}\n`,
+    },
+  ]);
+
   return {
-    commits: { tasteCommit, imgCommit, expoCommit },
+    commits: { tasteCommit, imgCommit, expoCommit, emilCommit, feelCommit },
     repos: {
       "Leonxlnx/taste-skill": { commit: tasteCommit, tarball: tasteTar },
       "Leonxlnx/imagegen-skills": { commit: imgCommit, tarball: imgTar },
       "expo/skills": { commit: expoCommit, tarball: expoTar },
+      "emilkowalski/skills": { commit: emilCommit, tarball: emilTar },
+      "jakubkrehel/make-interfaces-feel-better": { commit: feelCommit, tarball: feelTar },
     },
   };
 }
@@ -327,7 +345,7 @@ test("computeFilesHash is order-independent, LF-normalized, and preserves binary
 
 test("resolveSkillSelection resolves packs, deduplicates, parses ad-hoc specs, and rejects invalid inputs", () => {
   const mobile = resolveSkillSelection(["mobile-default"]);
-  assert.equal(mobile.length, 5);
+  assert.equal(mobile.length, 7);
   assert.deepEqual(
     mobile.map((s) => s.folder),
     [
@@ -336,6 +354,20 @@ test("resolveSkillSelection resolves packs, deduplicates, parses ad-hoc specs, a
       "expo-animation",
       "expo-design-system",
       "expo-native-ui",
+      "emil-skills",
+      "make-interfaces-feel-better",
+    ],
+  );
+
+  const mobileMotion = resolveSkillSelection(["mobile-motion"]);
+  assert.deepEqual(
+    mobileMotion.map((s) => s.folder),
+    [
+      "expo-animation",
+      "emil-skills",
+      "make-interfaces-feel-better",
+      "iart-motion-direction",
+      "truesheet-usage",
     ],
   );
 
@@ -374,11 +406,11 @@ test("installSkills installs mobile-default, caches expo/skills tarball once, wr
     });
 
     assert.equal(installRes.skillsDir, DEFAULT_SKILLS_DIR);
-    assert.equal(installRes.results.length, 5);
+    assert.equal(installRes.results.length, 7);
     assert.ok(installRes.results.every((r) => r.status === "installed"));
 
-    // Only 3 tarball downloads for 5 skills (expo/skills downloaded ONCE for 3 skills!).
-    assert.equal(installRes.downloads, 3);
+    // Only 5 tarball downloads for 7 skills (expo/skills downloaded ONCE for 3 skills!).
+    assert.equal(installRes.downloads, 5);
     const expoDownloads = mock1.calls.filter((u) =>
       u.startsWith("https://codeload.github.com/expo/skills/tar.gz/"),
     );
@@ -425,7 +457,7 @@ test("installSkills installs mobile-default, caches expo/skills tarball once, wr
     const updSame = await updateSkills(dir, undefined, { fetchImpl: mock1.fetchImpl });
     assert.ok(updSame.results.every((r) => r.status === "up-to-date"));
     assert.equal(fs.statSync(tasteSkillMd).mtimeMs, mtimeBefore);
-    assert.equal(updSame.downloads, 3);
+    assert.equal(updSame.downloads, 5);
 
     // Re-running updateSkills with updated upstream commit updates files & lockfile.
     const v2 = buildMobileDefaultMockRepos("v2");
@@ -538,7 +570,7 @@ test("templates/skills/sync.cjs verifies ok, modified, and missing states and ru
 
     const reportOk = verifySkills(dir);
     assert.equal(reportOk.ok, true);
-    assert.equal(reportOk.results.length, 5);
+    assert.equal(reportOk.results.length, 7);
     assert.ok(reportOk.results.every((r) => r.status === "ok"));
 
     // Verify CRLF line-ending invariance in computeDirHash
@@ -696,8 +728,11 @@ test("installSkills and updateSkills preserve customized and pre-existing untrac
 
 test("optional packs editorial-visuals, 3d-production, and upgraded motion-video install cleanly with mock fetch", async () => {
   // Keep mobile-default lean and exclude standalone gemini-frontend-design & paid/omitted tools
-  assert.equal(SKILL_PACKS["mobile-default"].length, 5);
+  assert.equal(SKILL_PACKS["mobile-default"].length, 7);
+  assert.ok(SKILL_PACKS["mobile-default"].includes("emil-skills"));
+  assert.ok(SKILL_PACKS["mobile-default"].includes("make-interfaces-feel-better"));
   assert.ok(!SKILL_PACKS["mobile-default"].includes("gemini-frontend-design"));
+  assert.equal(SKILL_PACKS["mobile-motion"].length, 5);
   assert.equal(SKILL_PACKS["editorial-visuals"].length, 3);
   assert.equal(SKILL_PACKS["3d-production"].length, 7);
   assert.equal(SKILL_PACKS["motion-video"].length, 7);

@@ -2,10 +2,10 @@
  * lib/adb.cjs
  *
  * Connected device & ABI detection, wireless debugging mDNS/tcpip helper,
- * real LAN IPv4 detection (filtering virtual/VPN NICs), installed fingerprint
- * check (dumpsys meta-data + lastUpdateTime-verified local ledger),
- * --fastdeploy APK install with automatic fallback, reverse port forwarding,
- * and `am start` launch.
+ * real LAN IPv4 detection (filtering virtual/VPN NICs), installed app verification
+ * (package, flavor, ABI, debuggable variant, signing identity, native fingerprint
+ * via dumpsys + lastUpdateTime-verified local ledger), --fastdeploy APK install
+ * with automatic fallback, reverse port forwarding, and `am start` launch.
  */
 
 const { spawnSync } = require("node:child_process");
@@ -19,6 +19,27 @@ const VALID_ABIS = new Set(["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]);
 const VIRTUAL_IFACE_PATTERN =
   /vethernet|wsl|hyper-v|docker|br-|veth|tailscale|zerotier|virtualbox|vmware|utun|^tun|^tap|loopback/i;
 const PREFERRED_IFACE_PATTERN = /wi-?fi|wlan|ethernet|^en\d+|^eth\d+/i;
+
+function isKnownFingerprint(fingerprint) {
+  if (typeof fingerprint !== "string") return false;
+  const trimmed = fingerprint.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === "unknown") return false;
+  return true;
+}
+
+function fingerprintsMatch(expectedFp, actualFp) {
+  if (!isKnownFingerprint(expectedFp) || !isKnownFingerprint(actualFp)) {
+    return false;
+  }
+  const exp = expectedFp.trim();
+  const act = actualFp.trim();
+  if (exp === act) return true;
+  if (exp.length >= 16 && act.length >= 16 && exp.slice(0, 16) === act.slice(0, 16)) {
+    return !(exp.length > 16 && act.length > 16);
+  }
+  return false;
+}
 
 function runAdb(args, { timeout = 30000, inherit = false } = {}) {
   return spawnSync("adb", args, {
@@ -110,63 +131,207 @@ function writeDeviceState(state) {
   }
 }
 
-function getPackageInfo(serial, appId) {
-  const pathCheck = runAdb(["-s", serial, "shell", "pm", "path", appId], { timeout: 5000 });
-  if (pathCheck.status !== 0 || !String(pathCheck.stdout || "").includes("package:")) {
-    return { installed: false, lastUpdateTime: null, versionCode: null, metaFingerprint: null };
-  }
-
-  const result = runAdb(["-s", serial, "shell", "dumpsys", "package", appId], { timeout: 10000 });
-  const stdout = String(result.stdout || "");
+function parsePackageInfo(dumpsysOutput) {
+  const stdout = String(dumpsysOutput || "");
   if (
-    result.status !== 0 ||
     !stdout ||
     /Unable to find package:/i.test(stdout) ||
     (!/versionCode=/.test(stdout) && !/codePath=/.test(stdout))
   ) {
-    return { installed: false, lastUpdateTime: null, versionCode: null, metaFingerprint: null };
+    return {
+      installed: false,
+      packageName: null,
+      lastUpdateTime: null,
+      versionCode: null,
+      metaFingerprint: null,
+      debuggable: null,
+      primaryCpuAbi: null,
+      signature: null,
+    };
   }
 
+  const pkgMatch = stdout.match(/^\s*Package\s+\[([^\]]+)\]/m);
   const updateMatch = stdout.match(/lastUpdateTime=([^\r\n]+)/);
   const versionMatch = stdout.match(/versionCode=(\d+)/);
-  const metaMatch = stdout.match(/(?:expo_android_kit|sbkm)\.native_fingerprint\s*=\s*([^\s,}\]]+)/);
+  const metaMatch = stdout.match(
+    /(?:kerf|expo_android_kit|sbkm)\.native_fingerprint\s*=\s*([^\s,}\]]+)/,
+  );
+  const rawMetaFp = metaMatch ? metaMatch[1].trim() : null;
+  const metaFingerprint = isKnownFingerprint(rawMetaFp) ? rawMetaFp : null;
+
+  const abiMatch = stdout.match(/primaryCpuAbi=([^\s\r\n]+)/);
+  const rawAbi = abiMatch ? abiMatch[1].trim() : null;
+  const primaryCpuAbi = rawAbi && rawAbi !== "null" ? rawAbi : null;
+
+  let debuggable = null;
+  const flagsMatches = [...stdout.matchAll(/\b(?:pkgF|f)lags=\[([^\]]*)\]/g)];
+  if (flagsMatches.length > 0) {
+    const combinedFlags = flagsMatches.map((m) => m[1]).join(" ");
+    debuggable = /\bDEBUGGABLE\b/.test(combinedFlags);
+  }
+
+  // Modern Android emits `signatures=[PackageSignatures{... signatures:[abcdef01], ...}]`
+  let signature = null;
+  const modernSig = stdout.match(/PackageSignatures\{[^}]*?\bsignatures:\[([^\]]*)\]/);
+  if (modernSig && modernSig[1].trim()) {
+    signature = modernSig[1].trim();
+  } else {
+    const legacySig = stdout.match(/\bsignatures=\[([^\]]*)\]/);
+    if (legacySig && legacySig[1].trim() && !legacySig[1].includes("PackageSignatures")) {
+      signature = legacySig[1].trim();
+    }
+  }
 
   return {
     installed: true,
+    packageName: pkgMatch ? pkgMatch[1].trim() : null,
     lastUpdateTime: updateMatch ? updateMatch[1].trim() : null,
     versionCode: versionMatch ? versionMatch[1].trim() : null,
-    metaFingerprint: metaMatch ? metaMatch[1].trim() : null,
+    metaFingerprint,
+    debuggable,
+    primaryCpuAbi,
+    signature,
   };
+}
+
+function getPackageInfo(serial, appId) {
+  const pathCheck = runAdb(["-s", serial, "shell", "pm", "path", appId], { timeout: 5000 });
+  if (pathCheck.status !== 0 || !String(pathCheck.stdout || "").includes("package:")) {
+    return parsePackageInfo("");
+  }
+
+  const result = runAdb(["-s", serial, "shell", "dumpsys", "package", appId], { timeout: 10000 });
+  if (result.status !== 0) {
+    return parsePackageInfo("");
+  }
+  return parsePackageInfo(result.stdout);
+}
+
+function getVerifiedLedgerEntry(serial, appId, info) {
+  const key = `${serial}:${appId}`;
+  const entry = readDeviceState()[key];
+  if (!entry || !entry.lastUpdateTime || !info?.lastUpdateTime) {
+    return null;
+  }
+  return entry.lastUpdateTime === info.lastUpdateTime ? entry : null;
+}
+
+function evaluateInstalledApp(info, entry, appId, expected = {}) {
+  if (expected.fingerprint !== undefined && !isKnownFingerprint(expected.fingerprint)) {
+    return { matched: false, reason: "unknown-fingerprint", fingerprint: null, info, entry };
+  }
+  if (!info || !info.installed) {
+    return { matched: false, reason: "not-installed", fingerprint: null, info, entry };
+  }
+  if (info.packageName && appId && info.packageName !== appId) {
+    return { matched: false, reason: "package-mismatch", fingerprint: null, info, entry };
+  }
+
+  const installedFp = isKnownFingerprint(info.metaFingerprint)
+    ? info.metaFingerprint
+    : isKnownFingerprint(entry?.fingerprint)
+      ? entry.fingerprint
+      : null;
+
+  if (!installedFp) {
+    return { matched: false, reason: "no-installed-fingerprint", fingerprint: null, info, entry };
+  }
+
+  if (expected.fingerprint !== undefined && !fingerprintsMatch(expected.fingerprint, installedFp)) {
+    return { matched: false, reason: "fingerprint-mismatch", fingerprint: installedFp, info, entry };
+  }
+
+  if (expected.buildType === "debug" && info.debuggable === false) {
+    return { matched: false, reason: "not-debuggable", fingerprint: installedFp, info, entry };
+  }
+  if (expected.buildType && entry?.buildType && entry.buildType !== expected.buildType) {
+    return { matched: false, reason: "build-type-mismatch", fingerprint: installedFp, info, entry };
+  }
+
+  if (
+    expected.flavor !== undefined &&
+    entry?.flavor !== undefined &&
+    (entry.flavor || "") !== (expected.flavor || "")
+  ) {
+    return { matched: false, reason: "flavor-mismatch", fingerprint: installedFp, info, entry };
+  }
+
+  if (expected.abi) {
+    const isMultiArch = expected.abi === "all" || expected.abi.includes(",");
+    if (isMultiArch) {
+      if (entry?.abi && entry.abi !== "all") {
+        return { matched: false, reason: "abi-mismatch", fingerprint: installedFp, info, entry };
+      }
+    } else {
+      if (
+        info.primaryCpuAbi &&
+        VALID_ABIS.has(info.primaryCpuAbi) &&
+        info.primaryCpuAbi !== expected.abi
+      ) {
+        return { matched: false, reason: "abi-mismatch", fingerprint: installedFp, info, entry };
+      }
+      if (entry?.abi && entry.abi !== "all" && entry.abi !== expected.abi) {
+        return { matched: false, reason: "abi-mismatch", fingerprint: installedFp, info, entry };
+      }
+    }
+  }
+
+  if (entry?.packageSignature && info.signature && entry.packageSignature !== info.signature) {
+    return { matched: false, reason: "signing-mismatch", fingerprint: installedFp, info, entry };
+  }
+  if (expected.signingIdentity) {
+    if (!entry?.signingIdentity) {
+      return { matched: false, reason: "signing-unverified", fingerprint: installedFp, info, entry };
+    }
+    if (entry.signingIdentity !== expected.signingIdentity) {
+      return { matched: false, reason: "signing-mismatch", fingerprint: installedFp, info, entry };
+    }
+  }
+
+  return { matched: true, reason: "verified-installed-hit", fingerprint: installedFp, info, entry };
+}
+
+function checkInstalledApp(serial, appId, expected = {}) {
+  const info = getPackageInfo(serial, appId);
+  const entry = info.installed ? getVerifiedLedgerEntry(serial, appId, info) : null;
+  return evaluateInstalledApp(info, entry, appId, expected);
 }
 
 function getInstalledFingerprint(serial, appId) {
   const info = getPackageInfo(serial, appId);
   if (!info.installed) return null;
-  if (info.metaFingerprint) return info.metaFingerprint;
+  if (isKnownFingerprint(info.metaFingerprint)) return info.metaFingerprint;
 
-  const key = `${serial}:${appId}`;
-  const entry = readDeviceState()[key];
-  if (entry && entry.lastUpdateTime && info.lastUpdateTime && entry.lastUpdateTime === info.lastUpdateTime) {
-    return entry.fingerprint || null;
-  }
-  return null;
+  const entry = getVerifiedLedgerEntry(serial, appId, info);
+  return isKnownFingerprint(entry?.fingerprint) ? entry.fingerprint : null;
 }
 
-function recordInstalledFingerprint(serial, appId, fingerprint) {
-  if (!serial || !appId || !fingerprint) return;
+function recordInstalledFingerprint(serial, appId, fingerprint, meta = {}) {
+  if (!serial || !appId || !isKnownFingerprint(fingerprint)) return;
   const info = getPackageInfo(serial, appId);
   if (!info.installed || !info.lastUpdateTime) return;
   const state = readDeviceState();
   state[`${serial}:${appId}`] = {
-    fingerprint,
+    fingerprint: fingerprint.trim(),
     lastUpdateTime: info.lastUpdateTime,
     versionCode: info.versionCode,
+    appId,
+    flavor: meta.flavor !== undefined ? meta.flavor || "" : undefined,
+    buildType: meta.buildType || "debug",
+    abi: meta.abi || info.primaryCpuAbi || null,
+    signingIdentity: meta.signingIdentity || null,
+    packageSignature: info.signature || null,
+    debuggable: info.debuggable,
     installedAt: new Date().toISOString(),
   };
   writeDeviceState(state);
 }
 
-function installApk(serial, apkPath, { appId, fingerprint } = {}) {
+function installApk(
+  serial,
+  apkPath,
+  { appId, fingerprint, flavor, buildType = "debug", abi = null, signingIdentity = null } = {},
+) {
   console.log(`[ADB] Installing ${path.basename(apkPath)} on ${serial} (--fastdeploy)...`);
   const fastResult = runAdb(["-s", serial, "install", "--fastdeploy", "-r", "-d", apkPath], {
     timeout: 180000,
@@ -184,8 +349,13 @@ function installApk(serial, apkPath, { appId, fingerprint } = {}) {
     }
   }
 
-  if (appId && fingerprint) {
-    recordInstalledFingerprint(serial, appId, fingerprint);
+  if (appId && isKnownFingerprint(fingerprint)) {
+    recordInstalledFingerprint(serial, appId, fingerprint, {
+      flavor,
+      buildType,
+      abi,
+      signingIdentity,
+    });
   }
 }
 
@@ -374,12 +544,16 @@ function launchApp(serial, appId, namespace, { url = null } = {}) {
 }
 
 module.exports = {
+  isKnownFingerprint,
   runAdb,
   parseAdbDevices,
   listDevices,
   selectDevice,
   getDeviceAbi,
+  parsePackageInfo,
   getPackageInfo,
+  evaluateInstalledApp,
+  checkInstalledApp,
   getInstalledFingerprint,
   recordInstalledFingerprint,
   installApk,

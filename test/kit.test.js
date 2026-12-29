@@ -91,6 +91,10 @@ test("initProject scaffolds .cjs modules into ESM (type:module) repo and wires a
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     assert.equal(pkg.type, "module"); // Root package.json "type" is never modified!
     assert.equal(pkg.scripts.android, "node ./tools/kerf/cli.cjs run");
+    assert.equal(pkg.scripts.start, "expo start");
+    assert.equal(pkg.scripts["android:metro"], "node ./tools/kerf/cli.cjs metro");
+    assert.equal(pkg.scripts["android:history"], "node ./tools/kerf/cli.cjs history");
+    assert.equal(pkg.scripts["android:explain"], "node ./tools/kerf/cli.cjs run --explain");
     assert.equal(pkg.scripts.s, "node ./tools/kerf/cli.cjs menu");
 
     const appJson = JSON.parse(fs.readFileSync(path.join(dir, "app.json"), "utf8"));
@@ -110,6 +114,36 @@ test("initProject scaffolds .cjs modules into ESM (type:module) repo and wires a
     assert.match(run.stdout, /\bskills\b/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("older Android manifests gain new helpers without replacing untracked user files", () => {
+  const root = makeTempDir("kerf-upgrade-");
+  try {
+    const { manifestPath, targetDir } = initProject(root, { modules: ["android-cli"], wire: false });
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const file = "lib/build-log.cjs";
+    const helper = path.join(root, targetDir, file);
+    delete manifest.files[file];
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.unlinkSync(helper);
+    const options = { modules: ["android-cli"] };
+    const status = () => diffProject(root, options).entries.find((item) => item.file === file).status;
+    assert.equal(status(), "new");
+    updateProject(root, { ...options, dryRun: true });
+    updateProject(root, { modules: ["core"] });
+    assert.equal(fs.existsSync(helper), false);
+    fs.writeFileSync(helper, "// app helper\n");
+    assert.equal(status(), "conflict");
+    updateProject(root, options);
+    assert.equal(fs.readFileSync(helper, "utf8"), "// app helper\n");
+    assert.equal(status(), "conflict");
+    fs.unlinkSync(helper);
+    updateProject(root, options);
+    assert.equal(status(), "up-to-date");
+    assert.equal(typeof require(helper).startBuild, "function");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -1059,6 +1093,7 @@ test("detectProjectEnvironment detects web, electron, tauri, pwa, expo-mobile, n
     });
     assert.equal(run.status, 0, run.stderr);
     assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/craft-toolbox.md")));
+    assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/mobile-motion-stack.md")));
     assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/web-inspiration.md")));
     assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/web-motion-stack.md")));
     assert.ok(fs.existsSync(path.join(webDir, "tools/kerf/design-kit/references/media-3d-stack.md")));

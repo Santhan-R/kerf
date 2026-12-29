@@ -298,6 +298,8 @@ const SKILL_PACKS = {
     "expo-animation",
     "expo-design-system",
     "expo-native-ui",
+    "emil-skills",
+    "make-interfaces-feel-better",
   ],
   default: [
     "taste",
@@ -305,6 +307,15 @@ const SKILL_PACKS = {
     "expo-animation",
     "expo-design-system",
     "expo-native-ui",
+    "emil-skills",
+    "make-interfaces-feel-better",
+  ],
+  "mobile-motion": [
+    "expo-animation",
+    "emil-skills",
+    "make-interfaces-feel-better",
+    "iart-motion-direction",
+    "truesheet-usage",
   ],
   "design-craft": [
     "impeccable",

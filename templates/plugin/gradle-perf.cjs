@@ -2,9 +2,11 @@
  * plugin/gradle-perf.cjs
  *
  * Tunes android/gradle.properties for Gradle 9.x (JVM/Kotlin daemon heap,
- * build cache, VFS watch, non-transitive R classes, Kotlin incremental/cache,
+ * build cache, non-transitive R classes, Kotlin incremental/cache,
  * unused AGP buildFeatures trimming) and patches React Native's legacy
  * `["node", ...].execute(null, rootDir).text.trim()` calls to `providers.exec`.
+ * Leaves `org.gradle.vfs.watch` unset unless explicitly configured via
+ * `options.gradle.watchFs` so ReFS Dev Drives are never globally forced true.
  */
 
 const DEFAULT_GRADLE_JVM_ARGS =
@@ -159,12 +161,15 @@ function withGradlePerf(config, options = {}) {
       ["kotlin.daemon.jvmargs", kotlinDaemonJvmArgs],
       ["org.gradle.parallel", "true"],
       ["org.gradle.caching", "true"],
-      ["org.gradle.vfs.watch", "true"],
       ["kotlin.incremental", "true"],
       ["kotlin.caching.enabled", "true"],
       ["android.nonTransitiveRClass", "true"],
       ["org.gradle.configuration-cache", configCache.enabled ? "true" : "false"],
     ];
+
+    if (typeof gradleOpts.watchFs === "boolean") {
+      entries.push(["org.gradle.vfs.watch", gradleOpts.watchFs ? "true" : "false"]);
+    }
 
     if (
       typeof daemonIdleTimeoutMs === "number" &&

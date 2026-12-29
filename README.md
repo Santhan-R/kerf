@@ -81,7 +81,7 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 
 ## Module Catalog
 
-21 layered modules (50 template files) grouped by platform responsibility:
+21 layered modules (52 template files) grouped by platform responsibility:
 
 ### Universal (6)
 
@@ -91,14 +91,14 @@ npx kerf update --write-incoming  # writes <file>.incoming for 3-way merge on co
 | `task-runner` | `task-runner/*.cjs` (6 files) | Zero-dependency interactive TUI dashboard (`menu`), `package.json` auto-discovery, `--sync`, PowerShell/Zsh/Bash completions |
 | `precommit` | `lib/precommit.cjs` | Multi-PM parallelized pre-commit runner (serial `lint:fix`/`format` + parallel typecheck, lint, design, hygiene) |
 | `design-tokens` | `design-tokens/index.cjs` | Zero-dependency `DESIGN.md` YAML front-matter compiler, WCAG 2.1 contrast gate & `uniwind`/`css`/`json` emitters |
-| `design-kit` | `design-kit/**` (18 files) | 4-stage design-system workflow, `PRECEDENCE.md`, focused surface-aware references (`craft-toolbox.md`, `web-inspiration.md`, `web-motion-stack.md`, `media-3d-stack.md`), `DESIGN.md` & brief templates, and `check.cjs` perf gate + tests |
+| `design-kit` | `design-kit/**` (19 files) | 4-stage design-system workflow, `PRECEDENCE.md`, focused surface-aware references (`craft-toolbox.md`, `mobile-motion-stack.md`, `web-inspiration.md`, `web-motion-stack.md`, `media-3d-stack.md`), `DESIGN.md` & brief templates, and `check.cjs` perf gate + tests |
 | `skills` | `skills/sync.cjs` | Local agent-skills integrity verifier (`cli.cjs skills [status\|list\|verify]`) against `skills-lock.json` |
 
 ### Android / Gradle (8)
 
 | Module | Files | What It Does |
 | --- | --- | --- |
-| `android-cli` | `lib/adb.cjs`, `lib/cache.cjs`, `lib/fingerprint.cjs`, `lib/tools.cjs` | ADB device/Wi-Fi workflow, APK LRU disk cache, native fingerprint, cross-repo portable `ccache` & CMake/SDK tools |
+| `android-cli` | `lib/adb.cjs`, `lib/cache.cjs`, `lib/fingerprint.cjs`, `lib/tools.cjs`, `lib/build-log.cjs` | ADB, APK reuse, native fingerprinting, compiler tools and [local build history](docs/ANDROID-BUILDS.md) |
 | `gradle-perf` | `plugin/gradle-perf.cjs` | Gradle 9.x tuning, Kotlin incremental/cache, unused AGP `buildFeatures` trimming & `providers.exec` config-cache patch |
 | `cmake-cache` | `plugin/cmake-cache.cjs` | `-DCMAKE_OBJECT_PATH_MAX=1024` + `ccache`/`sccache` launcher injection for `:app` and native subprojects |
 | `page-size-16k` | `plugin/page-size-16k.cjs` | Android 16 KB memory page-size CMake flags and uncompressed `jniLibs` packaging helper |
@@ -135,7 +135,7 @@ Manage upstream GitHub agent skills with zero external dependencies (pure-JS tar
 
 ```bash
 kerf skills list                                    # Inspect 29 catalog skills + lockfile status
-kerf skills packs                                   # Show 8 packs: mobile-default, default, design-craft, editorial-visuals, 3d-production, motion-video, expo-ui, web-default
+kerf skills packs                                   # Show 9 packs: mobile-default, default, mobile-motion, design-craft, editorial-visuals, 3d-production, motion-video, expo-ui, web-default
 kerf skills add mobile-default                      # Install pack into .agents/skills/ (caches shared repo tarballs)
 kerf skills add editorial-visuals                   # Optional: research-visuals, deep-research, nano-banana-parallax
 kerf skills add 3d-production                       # Optional: img2threejs + 6 curated blender-skills
@@ -157,6 +157,7 @@ Pass `--dry-run` or `--force` as needed. Set `GITHUB_TOKEN` / `GH_TOKEN` to rais
    `DESIGN.md` (YAML front-matter) → zero-dependency Node/Bun compiler (`design-tokens/index.cjs`) → automatic **WCAG 2.1 contrast gate** → idempotent **`uniwind` / `css` / `json` emitters** (with `--check` drift detection) → **`check.cjs`** physical release-build performance gate (`0` PASS, `1` FAIL, `2` UNVERIFIED).
 3. **Layer C — Focused Surface-Aware References** (`design-kit/references/`), indexed by `resources.md`:
    - `craft-toolbox.md` *(all surfaces)* — Fontshare/mono rotation matrix (anti-slop), 4 palette mood recipes, `Realtime Colors`/`Pastel` + WCAG 2.1 gate, icon variety, and `SnapDOM` web visual QA.
+   - `mobile-motion-stack.md` *(`expo-mobile | mobile-rn | native-android | native-ios` Stage 3)* — Tier 1–3 native choreography stack (Reanimated 4, RNGH 3, TrueSheet, morphicons, radial theme transitions, expo-glass-effect, haptics), 8 signature mobile recipes, spring intent tokens, and `useReducedMotion()` + `check.cjs` guardrails.
    - `web-inspiration.md` *(`web | pwa | electron | tauri` Stage 1)* — inspiration galleries by archetype.
    - `web-motion-stack.md` *(`web | pwa | electron | tauri` Stage 3)* — Tier 1–3 web animation/canvas/3D/audio stack with dynamic `import()`, zero idle CPU, and `prefers-reduced-motion` guardrails.
    - `media-3d-stack.md` *(on-demand only)* — offline 3D stills (Sculta, Bob, Blender), procedural Web 3D (`img2threejs`, Three.js, Lume), and launch video/explainer tooling.
@@ -177,6 +178,10 @@ node ./tools/kerf/design-kit/check.cjs perf-report.json
 ```bash
 bun run s                             # Interactive TUI task runner (or: pnpm run s / npm run s)
 bun run android                       # Build/cache-hit/skip, install, launch & start Metro
+bun run android:explain               # Inspect what the next run would do
+bun run android:metro                 # Metro only, using the same APP_ENV (Expo)
+bun run android:history --last        # Summarize the last build for a teammate or agent
+bun run android --profile             # Include a local profile if Gradle runs
 bun run android:usb                   # Physical USB with adb reverse
 bun run build:apk                     # Single-arch arm64-v8a release APK
 node ./tools/kerf/cli.cjs apk --aab   # Signed/minified Play Store AAB
@@ -205,6 +210,7 @@ Existing **`expo-android-kit`** installations continue to work seamlessly withou
 
 ## Documentation
 
+- [**Investigating Slow Android Builds**](docs/ANDROID-BUILDS.md) — Read-only `--explain`, local per-checkout JSONL `history`, unified-env `metro`, and Gradle `--profile` diagnostics.
 - [**End-to-End Demos**](docs/DEMO.md) — Web/TanStack/Electron/Tauri live workbench walkthrough, Expo/RN mobile flow, and pure native Android/Kotlin/Nitro Gradle patching.
 - [**Optimizations Deep-Dive**](docs/OPTIMIZATIONS.md) — Cross-repo `ccache`, AGP feature trimming, 16 KB page size, APK size optimization, Metro/Babel performance, audit/bench, and WCAG token gating.
 - [**Customization & Ownership Guide**](docs/CUSTOMIZATION.md) — Editing copied files safely, customizing Gradle/flavors/size-opt/Metro/Babel/TUI/precommit, and merging upstream updates with `diff` / `update`.

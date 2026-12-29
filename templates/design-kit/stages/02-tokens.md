@@ -24,8 +24,9 @@
      - Semantics: `brand`, `success`, `warning`, `info`, `danger`
      - Alpha-bearing colors (`#RRGGBBAA`) are supported (e.g., `shadow: "#11182724"`); the contrast gate composites alpha over the background color cleanly.
    - Define `typography` roles (`fontFamily`, `fontSize`, `fontWeight`, optional `lineHeight`, optional `fontAlias`) using a deliberate pairing rotated from [craft-toolbox.md](../references/craft-toolbox.md) (e.g., Fontshare display/body + `0xProto` / `Maple Mono` / `Recursive` for tabular numerals & IDs). Use `fontAlias` when native builds load renamed font assets.
+   - **Wire mobile font assets early:** On Expo/RN, if `DESIGN.md` declares non-system fonts, add `expo-font` (via `app.json` config plugin + `assets/fonts/*.ttf|otf` or `@expo-google-fonts/*`) so native builds never silently fall back to system Georgia/Roboto. Watch for `design-tokens/index.cjs` font-wiring warnings.
    - Choose the product's **icon strategy & texture budget** from [craft-toolbox.md](../references/craft-toolbox.md) (mobile: SF Symbols / Material Symbols, unbarreled `lucide-react-native`, `Neat Icons`, selective `Fluent Emoji`; web/PWA/Electron/Tauri: `Neat Icons`, `Animated Icons`, `ItsHover`, budgeted `Pattern Craft` / `CSS Doodle`). Record it in `DESIGN.md` prose so every screen stays cohesive and avoids default Lucide-clone sameness.
-   - Define `spacing` (4-point grid with `target >= 48px`, `button >= 52px`), `rounded`, and optional `motion` timings/springs.
+   - Define `spacing` (4-point grid with `target >= 48px`, `button >= 52px`), `rounded`, and the structured `motion` contract (`springs`: `snappy`/`tactile`/`fluid`/`sheet`; `gestures`: `pressScale`/`swipeCommitRatio`/`swipeVelocityPx`/`detentHaptic`; `layout`: `maxStaggerItems`/`staggerStepMs`; `scroll`: `headerCollapseDistance`/`parallaxMaxOffset`; `reducedMotion`: `strategy`/`fallbackFadeMs`).
 3. **Rewrite the prose sections of `DESIGN.md`.**
    - Replace every placeholder paragraph with concrete product rules: decision principles, screen reading orders, copy tone examples, tactile press rules, and product-specific Do's and Don'ts.
 4. **Compile tokens and run the WCAG 2.1 contrast gate.**
@@ -54,7 +55,8 @@
 
 ## Anti-Slop Checks
 
-- [ ] Font pairing intentionally rotated (no unexamined default `Inter` + indigo clone) and icon strategy recorded per [craft-toolbox.md](../references/craft-toolbox.md).
+- [ ] Font pairing intentionally rotated (no unexamined default `Inter` + indigo clone), mobile font assets wired (`expo-font` / `assets/fonts/`), and icon strategy recorded per [craft-toolbox.md](../references/craft-toolbox.md).
+- [ ] Structured `motion` contract (`springs`, `gestures`, `layout`, `scroll`, `reducedMotion`) defined for the product's interaction feel.
 - [ ] No light/dark key mismatch (compiler throws listing exact missing/extra keys).
 - [ ] Dark `surface` is visibly lifted above dark `canvas` even with shadows disabled.
 - [ ] Every semantic foreground (`brand`, `success`, `warning`, `info`, `danger`) passes `4.5:1` on `surface`.
