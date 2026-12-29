@@ -35,6 +35,9 @@ const ALLOWED_FIELDS = new Set([
   "cache",
   "profile",
   "workers",
+  "nativeConcurrency",
+  "ninjaJobs",
+  "ninjaLinkJobs",
   "task",
   "executed",
   "fromCache",
@@ -50,6 +53,9 @@ const ALLOWED_FIELDS = new Set([
 
 const NON_NEGATIVE_INT_FIELDS = new Set([
   "workers",
+  "nativeConcurrency",
+  "ninjaJobs",
+  "ninjaLinkJobs",
   "executed",
   "fromCache",
   "upToDate",
@@ -823,12 +829,18 @@ function parseLogFile(filePath) {
   let lastTask = null;
   let failedTask = null;
   let workers = null;
+  let nativeConcurrency = null;
+  let ninjaJobs = null;
+  let ninjaLinkJobs = null;
   let profile = null;
 
   for (const rawEv of events) {
     const stage = sanitizeStage(rawEv.stage);
     const ev = sanitizeFields(rawEv);
     if (ev.workers !== undefined) workers = ev.workers;
+    if (ev.nativeConcurrency !== undefined) nativeConcurrency = ev.nativeConcurrency;
+    if (ev.ninjaJobs !== undefined) ninjaJobs = ev.ninjaJobs;
+    if (ev.ninjaLinkJobs !== undefined) ninjaLinkJobs = ev.ninjaLinkJobs;
     if (ev.profile) profile = ev.profile;
     const elapsedMs = typeof rawEv.elapsedMs === "number" && Number.isFinite(rawEv.elapsedMs) && rawEv.elapsedMs >= 0
       ? Math.round(rawEv.elapsedMs)
@@ -974,6 +986,9 @@ function parseLogFile(filePath) {
     wallTimeMs,
     profile,
     workers,
+    nativeConcurrency,
+    ninjaJobs,
+    ninjaLinkJobs,
     lastStage: lastEvent ? sanitizeStage(lastEvent.stage) : null,
     lastTask,
     failedTask,
@@ -1084,6 +1099,16 @@ function formatLastSummary(summary, label = "last") {
 
   const cacheParts = [];
   if (summary.workers) cacheParts.push(`workers=${summary.workers}`);
+  if (summary.nativeConcurrency) cacheParts.push(`native=${summary.nativeConcurrency}`);
+  if (summary.ninjaJobs) {
+    cacheParts.push(
+      summary.ninjaLinkJobs
+        ? `ninja=${summary.ninjaJobs}/${summary.ninjaLinkJobs}`
+        : `ninja=${summary.ninjaJobs}`,
+    );
+  } else if (summary.ninjaLinkJobs) {
+    cacheParts.push(`ninjaLink=${summary.ninjaLinkJobs}`);
+  }
   if (summary.profile) cacheParts.push(`profile=${summary.profile}`);
   if (summary.cache.apk) cacheParts.push(`apk=${summary.cache.apk}`);
   if (summary.cache.compiler !== null) {

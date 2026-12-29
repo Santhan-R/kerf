@@ -10,7 +10,7 @@
  */
 
 const DEFAULT_GRADLE_JVM_ARGS =
-  "-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
+  "-Xmx2g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
 const DEFAULT_KOTLIN_DAEMON_JVM_ARGS =
   "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent";
 const DEFAULT_DAEMON_IDLE_TIMEOUT_MS = 600000;

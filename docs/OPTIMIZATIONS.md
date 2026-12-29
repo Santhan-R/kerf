@@ -27,8 +27,8 @@ This document explains every build-speed, binary-size, runtime-quality, and disk
 ## 2. Gradle 9.x Tuning, Kotlin Cache & AGP Feature Trimming (`plugin/gradle-perf.cjs`)
 
 **What `kerf` configures in `android/gradle.properties`:**
-- `org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000`
-  - Uses **G1GC periodic concurrent collections** (`G1PeriodicGCInterval=60000`) so idle Gradle and Kotlin daemons uncommit unused heap pages back to the OS within ~60 seconds instead of holding 2.7–4.5 GB indefinitely under `UseParallelGC`.
+- `org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent -Dkotlin.daemon.jvm.options=autoshutdownIdleSeconds=600,shutdownDelayMilliseconds=1000`
+  - Uses **G1GC periodic concurrent collections** (`G1PeriodicGCInterval=60000`) with a tighter `-Xmx2g` default heap (override via `options.gradle.jvmArgs` on larger machines) so idle Gradle and Kotlin daemons uncommit unused heap pages back to the OS within ~60 seconds instead of holding 3.5–4.5 GB indefinitely under `UseParallelGC`.
   - Sets `autoshutdownIdleSeconds=600` (10 min instead of Kotlin's 2-hour default) via `-Dkotlin.daemon.jvm.options=...` (comma-separated with no spaces).
 - `kotlin.daemon.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent`
   - Uses **`kotlin.daemon.jvmargs`** (the top-level property Kotlin Gradle Plugin actually reads, not the ignored `kotlin.daemon.jvm.options` key, which `kerf` removes automatically) so `KotlinCompileDaemon` does not silently inherit Gradle's full heap.
@@ -46,10 +46,15 @@ This document explains every build-speed, binary-size, runtime-quality, and disk
 
 ---
 
-## 3. CMake Long-Path Protection (`plugin/cmake-cache.cjs` + `lib/tools.cjs`)
+## 3. CMake Long-Path Protection & Host-Adaptive Concurrency (`plugin/cmake-cache.cjs` + `lib/tools.cjs`)
 
-On Windows, deeply nested CMake object paths under `node_modules/*/android/.cxx/` frequently exceed `MAX_PATH` (260 chars).
+On Windows, deeply nested CMake object paths under `node_modules/*/android/.cxx/` frequently exceed `MAX_PATH` (260 chars). And when Gradle runs parallel C++ subprojects while each Ninja process defaults to `N+2` compile jobs, dozens of `clang++` processes can thrash CPU and RAM on laptops.
 - Injects `-DCMAKE_OBJECT_PATH_MAX=1024` into CMake arguments.
+- Applies 3-layer host-adaptive concurrency (identical formula in `tools.cjs` and Groovy fallback in `cmake-cache.cjs`, Configuration-Cache safe):
+  - Gradle `--max-workers=<W>` capped by CPU count and RAM.
+  - `KerfNativeBuildService` (`maxParallelUsages`) limiting concurrent `buildCMake*` subprojects across `:app` and all subprojects.
+  - CMake/Ninja `CMAKE_JOB_POOLS` separating `compile` and `link` pools (no `;` passed over `cmd.exe` — plain integer `-P` props only).
+  - Override any knob with `EAK_GRADLE_WORKERS`, `EAK_NATIVE_CONCURRENCY`, `EAK_NINJA_JOBS`, `EAK_NINJA_LINK_JOBS` (positive integer or `0`/`off`), or disable all with `EAK_CONCURRENCY=off`.
 - Automatically checks Android SDK's `cmake/3.22.1/bin/ninja.exe` on Windows and upgrades it to a long-path-aware Ninja (`>= 1.12.1`, target `1.13.2`) by borrowing from a newer installed SDK CMake or downloading via `fetch()`.
 
 ---
@@ -136,6 +141,8 @@ Without bounds, debug APKs (~80–150 MB each) across several repos quickly cons
 - `node_modules/expo-modules-core/android/build/expo-prebuilt-natives`
 - Your shared `ccache` directory
 - Your APK disk cache (unless `--purge-cache` is passed)
+
+Before every Gradle invocation, `runGradleWithDiagnostics` also validates React Native's cached `android/build/generated/autolinking/autolinking.json`. If it references missing `node_modules` paths (common after switching package managers, e.g. pnpm → bun), the generated autolinking cache is cleared automatically so the React Native settings plugin regenerates it instead of failing project configuration.
 
 ---
 

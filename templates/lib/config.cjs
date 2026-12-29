@@ -28,7 +28,7 @@ const DEFAULT_FLAVORS = {
 
 const DEFAULT_OPTIONS = {
   gradle: {
-    jvmArgs: "-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
+    jvmArgs: "-Xmx2g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
     kotlinDaemonJvmArgs: "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent",
     daemonIdleTimeoutMs: 600000,
     kotlinDaemonIdleTimeoutSec: 600,

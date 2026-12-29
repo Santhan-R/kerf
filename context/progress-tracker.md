@@ -27,8 +27,11 @@
   - [x] Expanded `DESIGN.template.md` and `templates/design-tokens/index.cjs` with structured `motion` contract (`springs`, `gestures`, `layout`, `scroll`, `reducedMotion`) plus backward-compatible validation and an advisory Expo/RN font-wiring check (`checkFontWiring`) warning when branded fonts have no detected font loader.
   - [x] Upgraded `src/skills.js` packs: added `emil-skills` & `make-interfaces-feel-better` to `mobile-default` / `default` (7 skills) and introduced the dedicated `mobile-motion` pack (9 packs total).
   - [x] Hygiene & Metro: Added RNGH v3+ `inlineRequires` startup hygiene check & guidance (`templates/lib/hygiene.cjs`, `templates/metro.cjs`, `templates/design-kit/stages/03-implementation.md`) and `app.json` directory bundle asset matching.
+- [x] Added host-adaptive Gradle + CMake/Ninja concurrency tuning (`computeAdaptiveConcurrency()` in `templates/lib/tools.cjs`, Configuration-Cache-safe `KerfNativeBuildService` + `CMAKE_JOB_POOLS` (`compile` / `link`) in `templates/plugin/cmake-cache.cjs`, concurrency tracking in `templates/lib/build-log.cjs`, and docs/tests: `EAK_GRADLE_WORKERS`, `EAK_NATIVE_CONCURRENCY`, `EAK_NINJA_JOBS`, `EAK_NINJA_LINK_JOBS`, `EAK_CONCURRENCY=off`).
+- [x] Added stale React Native autolinking-cache self-heal (`invalidateStaleAutolinkingCache` in `templates/lib/tools.cjs`, invoked by `runGradleWithDiagnostics`) with tests + docs; fixed `saathi-expo-user` after its pnpm → bun switch left `autolinking.json` pointing at deleted `.pnpm` paths, and rolled out via `kerf update` to `saathi-expo-user`, `sbkm-expo-vendor`, and `evika-expo-vendor`.
 
 ## Pending / Deferred
+- [ ] Commit/push host-adaptive concurrency tuning + stale autolinking self-heal in `kerf` when ready.
 - [ ] Optional merge of `docs/pages-workbench-preview` into `main` when ready.
 - [ ] Evaluate Phase 4 (cross-project native binary reuse) only after real benchmark evidence from Phases 1–3.
 - [ ] Enterprise roadmap items tracked in `docs/TBD/ENTERPRISE-ROADMAP.md`.

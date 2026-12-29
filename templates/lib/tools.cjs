@@ -729,6 +729,9 @@ function sanitizeTraceFields(fields) {
   const task = sanitizeTaskName(fields.task);
   if (task) out.task = task;
   for (const key of [
+    "nativeConcurrency",
+    "ninjaJobs",
+    "ninjaLinkJobs",
     "executed",
     "fromCache",
     "upToDate",
@@ -776,6 +779,76 @@ function parsePositiveIntString(raw) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function isDisabledConcurrencyValue(raw) {
+  const trimmed = String(raw ?? "").trim().toLowerCase();
+  return trimmed === "0" || trimmed === "off" || trimmed === "false" || trimmed === "disabled";
+}
+
+function computeAdaptiveConcurrency(env = process.env, host = null) {
+  const availCpus =
+    typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus()?.length;
+  const logicalCpus = Math.max(1, Math.trunc(Number(host?.logicalCpus) || availCpus || 4));
+  const totalMemBytes = Number(host?.totalMemBytes) || os.totalmem() || 8 * 1024 ** 3;
+  const totalMemGiB = totalMemBytes / (1024 ** 3);
+  const arch = String(host?.arch || process.arch || "x64").toLowerCase();
+  const isArm = arch.includes("arm") || arch.includes("aarch");
+
+  // Keep these formulas aligned with the Groovy fallback in plugin/cmake-cache.cjs.
+  const cpuWorkersCap = logicalCpus <= 4 ? Math.max(2, logicalCpus) : Math.max(4, logicalCpus - 2);
+  const ramWorkersCap = Math.max(2, Math.floor((totalMemGiB - 4) / 3));
+  const autoGradleWorkers = Math.max(2, Math.min(12, Math.min(cpuWorkersCap, ramWorkersCap)));
+
+  const autoNativeConcurrency =
+    logicalCpus >= 24 && totalMemGiB >= 48
+      ? 3
+      : logicalCpus >= 13 && totalMemGiB >= 28
+        ? 2
+        : 1;
+
+  const cppCpuBudget = isArm
+    ? Math.max(2, logicalCpus - (logicalCpus >= 8 ? 2 : 1))
+    : Math.max(2, Math.round(logicalCpus * 0.75));
+  const cppRamBudget = Math.max(2, Math.floor((totalMemGiB - 4) / 1.5));
+  const totalCompileBudget = Math.max(2, Math.min(cppCpuBudget, cppRamBudget));
+
+  const globalOff = isDisabledConcurrencyValue(env?.EAK_CONCURRENCY);
+  const resolveKnob = (raw, autoVal) => {
+    if (isDisabledConcurrencyValue(raw)) return { value: null, disabled: true };
+    const parsed = parsePositiveIntString(raw);
+    if (parsed !== null) return { value: parsed, disabled: false };
+    if (globalOff) return { value: null, disabled: true };
+    return { value: autoVal, disabled: false };
+  };
+
+  const gradleWorkersKnob = resolveKnob(env?.EAK_GRADLE_WORKERS, autoGradleWorkers);
+  const nativeKnob = resolveKnob(env?.EAK_NATIVE_CONCURRENCY, autoNativeConcurrency);
+
+  const effectiveNativeForNinja = nativeKnob.value !== null ? nativeKnob.value : autoNativeConcurrency;
+  const derivedCompileJobs = Math.max(2, Math.floor(totalCompileBudget / effectiveNativeForNinja));
+  const derivedLinkJobs = totalMemGiB >= 16 && derivedCompileJobs >= 5 ? 2 : 1;
+
+  const ninjaCompileKnob = resolveKnob(env?.EAK_NINJA_JOBS, derivedCompileJobs);
+  const ninjaLinkKnob = resolveKnob(env?.EAK_NINJA_LINK_JOBS, derivedLinkJobs);
+
+  return {
+    gradleWorkers: gradleWorkersKnob.value,
+    nativeConcurrency: nativeKnob.value,
+    ninjaCompileJobs: ninjaCompileKnob.value,
+    ninjaLinkJobs: ninjaLinkKnob.value,
+    disabled: {
+      gradleWorkers: gradleWorkersKnob.disabled,
+      nativeConcurrency: nativeKnob.disabled,
+      ninjaCompileJobs: ninjaCompileKnob.disabled,
+      ninjaLinkJobs: ninjaLinkKnob.disabled,
+    },
+    host: {
+      logicalCpus,
+      totalMemGiB: Math.round(totalMemGiB * 10) / 10,
+      arch,
+    },
+  };
+}
+
 function detectCompilerCacheKind(args, env) {
   const launcherCandidates = [];
   if (env && typeof env.ANDROID_COMPILER_LAUNCHER === "string" && env.ANDROID_COMPILER_LAUNCHER.trim()) {
@@ -803,6 +876,12 @@ function inspectGradleArgs(args) {
   let hasWorkersFlag = false;
   let workers = undefined;
   let hasProfileFlag = false;
+  let hasNativeConcurrencyProp = false;
+  let nativeConcurrency = undefined;
+  let hasCmakeCompileJobsProp = false;
+  let ninjaJobs = undefined;
+  let hasCmakeLinkJobsProp = false;
+  let ninjaLinkJobs = undefined;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = String(args[i] ?? "");
@@ -836,10 +915,35 @@ function inspectGradleArgs(args) {
       hasWorkersFlag = true;
       const parsed = parsePositiveIntString(arg.slice("-Dorg.gradle.workers.max=".length));
       if (parsed !== null) workers = parsed;
+    } else if (arg.startsWith("-PandroidNativeBuildConcurrency=")) {
+      hasNativeConcurrencyProp = true;
+      const parsed = parsePositiveIntString(arg.slice("-PandroidNativeBuildConcurrency=".length));
+      if (parsed !== null) nativeConcurrency = parsed;
+    } else if (arg.startsWith("-PandroidCmakeCompileJobs=")) {
+      hasCmakeCompileJobsProp = true;
+      const parsed = parsePositiveIntString(arg.slice("-PandroidCmakeCompileJobs=".length));
+      if (parsed !== null) ninjaJobs = parsed;
+    } else if (arg.startsWith("-PandroidCmakeLinkJobs=")) {
+      hasCmakeLinkJobsProp = true;
+      const parsed = parsePositiveIntString(arg.slice("-PandroidCmakeLinkJobs=".length));
+      if (parsed !== null) ninjaLinkJobs = parsed;
     }
   }
 
-  return { hasWatchFsFlag, watchFs, explicitWatchFsTrue, hasWorkersFlag, workers, hasProfileFlag };
+  return {
+    hasWatchFsFlag,
+    watchFs,
+    explicitWatchFsTrue,
+    hasWorkersFlag,
+    workers,
+    hasProfileFlag,
+    hasNativeConcurrencyProp,
+    nativeConcurrency,
+    hasCmakeCompileJobsProp,
+    ninjaJobs,
+    hasCmakeLinkJobsProp,
+    ninjaLinkJobs,
+  };
 }
 
 function parseCcacheStatsLog(statsLogPath) {
@@ -886,7 +990,7 @@ function quoteCmdBatchArg(arg) {
   }
   if (!str) return '""';
   // Neutralize spaces and cmd.exe metacharacters when invoking gradlew.bat via cmd /d /s /c.
-  if (/[\s"&|<>()^]/.test(str)) {
+  if (/[\s"&|<>()^;]/.test(str)) {
     return `"${str}"`;
   }
   return str;
@@ -1270,6 +1374,69 @@ function recordGradleProfile(androidDir, startMs, trace) {
   }
 }
 
+function collectAutolinkingPaths(config) {
+  const paths = [];
+  if (typeof config?.reactNativePath === "string") {
+    paths.push(config.reactNativePath);
+  }
+  const dependencies = config?.dependencies;
+  if (dependencies && typeof dependencies === "object") {
+    for (const dependency of Object.values(dependencies)) {
+      if (!dependency || typeof dependency !== "object") continue;
+      if (typeof dependency.root === "string") {
+        paths.push(dependency.root);
+      }
+      const android = dependency.platforms?.android;
+      if (typeof android?.sourceDir === "string") {
+        paths.push(android.sourceDir);
+      }
+    }
+  }
+  return paths;
+}
+
+// React Native's Gradle settings plugin caches build/generated/autolinking/autolinking.json
+// keyed only on package.json/lockfile hashes. Switching package managers (e.g. pnpm -> bun)
+// can leave that cache pointing at deleted node_modules layouts, which fails project configuration.
+function invalidateStaleAutolinkingCache(androidDir, { logger = console } = {}) {
+  const resolvedAndroidDir = path.resolve(androidDir || process.cwd());
+  const cacheDir = path.join(resolvedAndroidDir, "build", "generated", "autolinking");
+  const cacheFile = path.join(cacheDir, "autolinking.json");
+
+  let config;
+  try {
+    if (!fs.existsSync(cacheFile)) {
+      return { invalidated: false, reason: "missing", missing: [] };
+    }
+    config = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+  } catch {
+    return { invalidated: false, reason: "unreadable", missing: [] };
+  }
+
+  const missing = [
+    ...new Set(
+      collectAutolinkingPaths(config)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry && !fs.existsSync(entry)),
+    ),
+  ];
+  if (missing.length === 0) {
+    return { invalidated: false, reason: "fresh", missing: [] };
+  }
+
+  try {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  } catch (error) {
+    return { invalidated: false, reason: "cleanup-failed", missing, error: error.message };
+  }
+  if (logger && typeof logger.warn === "function") {
+    logger.warn(
+      `[Autolinking] Cleared stale autolinking cache (${missing.length} missing path${missing.length === 1 ? "" : "s"}; node_modules layout changed?).`,
+    );
+  }
+  return { invalidated: true, reason: "stale-paths", missing };
+}
+
 function runGradleWithDiagnostics({
   androidDir,
   args = [],
@@ -1278,6 +1445,7 @@ function runGradleWithDiagnostics({
   profile = false,
 } = {}) {
   const resolvedAndroidDir = path.resolve(androidDir || process.cwd());
+  invalidateStaleAutolinkingCache(resolvedAndroidDir);
   const baseEnv = env && typeof env === "object" ? { ...env } : { ...process.env };
   const effectiveArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
 
@@ -1300,12 +1468,41 @@ function runGradleWithDiagnostics({
     effectiveArgs.push("--profile");
   }
 
+  const concurrency = computeAdaptiveConcurrency(baseEnv);
+
   let workers = argInfo.workers;
-  if (!argInfo.hasWorkersFlag) {
-    const envWorkers = parsePositiveIntString(baseEnv.EAK_GRADLE_WORKERS);
-    if (envWorkers !== null) {
-      effectiveArgs.push(`--max-workers=${envWorkers}`);
-      workers = envWorkers;
+  if (!argInfo.hasWorkersFlag && concurrency.gradleWorkers !== null) {
+    effectiveArgs.push(`--max-workers=${concurrency.gradleWorkers}`);
+    workers = concurrency.gradleWorkers;
+  }
+
+  let nativeConcurrency = argInfo.nativeConcurrency;
+  if (!argInfo.hasNativeConcurrencyProp) {
+    if (concurrency.disabled.nativeConcurrency) {
+      effectiveArgs.push("-PandroidNativeBuildConcurrency=0");
+    } else if (concurrency.nativeConcurrency !== null) {
+      effectiveArgs.push(`-PandroidNativeBuildConcurrency=${concurrency.nativeConcurrency}`);
+      nativeConcurrency = concurrency.nativeConcurrency;
+    }
+  }
+
+  let ninjaJobs = argInfo.ninjaJobs;
+  if (!argInfo.hasCmakeCompileJobsProp) {
+    if (concurrency.disabled.ninjaCompileJobs) {
+      effectiveArgs.push("-PandroidCmakeCompileJobs=0");
+    } else if (concurrency.ninjaCompileJobs !== null) {
+      effectiveArgs.push(`-PandroidCmakeCompileJobs=${concurrency.ninjaCompileJobs}`);
+      ninjaJobs = concurrency.ninjaCompileJobs;
+    }
+  }
+
+  let ninjaLinkJobs = argInfo.ninjaLinkJobs;
+  if (!argInfo.hasCmakeLinkJobsProp) {
+    if (concurrency.disabled.ninjaLinkJobs) {
+      effectiveArgs.push("-PandroidCmakeLinkJobs=0");
+    } else if (concurrency.ninjaLinkJobs !== null) {
+      effectiveArgs.push(`-PandroidCmakeLinkJobs=${concurrency.ninjaLinkJobs}`);
+      ninjaLinkJobs = concurrency.ninjaLinkJobs;
     }
   }
 
@@ -1335,6 +1532,9 @@ function runGradleWithDiagnostics({
       cache,
       profile: profileToken,
       workers,
+      ...(nativeConcurrency !== undefined ? { nativeConcurrency } : {}),
+      ...(ninjaJobs !== undefined ? { ninjaJobs } : {}),
+      ...(ninjaLinkJobs !== undefined ? { ninjaLinkJobs } : {}),
       ...(typeof watchFs === "boolean" ? { watchFs } : {}),
     },
     "gradle",
@@ -1469,6 +1669,9 @@ function runGradleWithDiagnostics({
       cache,
       profile: profileToken,
       ...(workers !== undefined ? { workers } : {}),
+      ...(nativeConcurrency !== undefined ? { nativeConcurrency } : {}),
+      ...(ninjaJobs !== undefined ? { ninjaJobs } : {}),
+      ...(ninjaLinkJobs !== undefined ? { ninjaLinkJobs } : {}),
       ...(finalSidecar
         ? {
             executed: finalSidecar.executed,
@@ -1516,11 +1719,13 @@ module.exports = {
   getNinjaVersion,
   getExecutableVersion,
   buildCcacheEnv,
+  computeAdaptiveConcurrency,
   resolveCompilerCacheLauncher,
   getCompilerLauncherGradleArgs,
   installPortableCcache,
   getCcacheStats,
   ensureAndroidTools,
   getDefenderExclusionSnippet,
+  invalidateStaleAutolinkingCache,
   runGradleWithDiagnostics,
 };

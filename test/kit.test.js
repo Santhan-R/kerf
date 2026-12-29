@@ -236,6 +236,7 @@ test("APK cache enforces per-bucket cap and LRU eviction", () => {
 });
 
 test("gradle-perf defaults, buildEffectiveGradleJvmArgs, and withGradlePerf prevent daemon RAM hoarding", () => {
+  assert.match(DEFAULT_GRADLE_JVM_ARGS, /-Xmx2g/);
   assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:\+UseG1GC/);
   assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:G1PeriodicGCInterval=60000/);
   assert.match(DEFAULT_GRADLE_JVM_ARGS, /-XX:\+G1PeriodicGCInvokesConcurrent/);

@@ -543,9 +543,321 @@ io.writeFileSync('build/reports/profile/profile-2026-12-29-15-39-53.html',
     assert.equal(logs[0].gradleTasks.slowest[0].task, ":rn:buildCMakeDebug[arm64-v8a]");
     assert.equal(logs[0].gradleTasks.slowest[0].durationMs, 62500);
     assert.ok(logs[0].slowStages.some(s => s.stage === "gradle-configuration" && s.durationMs === 123));
+    assert.equal(typeof logs[0].workers, "number");
+    assert.equal(typeof logs[0].nativeConcurrency, "number");
+    assert.equal(typeof logs[0].ninjaJobs, "number");
+    assert.equal(typeof logs[0].ninjaLinkJobs, "number");
   } finally {
     if (prevCache === undefined) delete process.env.EAK_CACHE_DIR;
     else process.env.EAK_CACHE_DIR = prevCache;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("computeAdaptiveConcurrency scales across machine profiles, rebalances overrides, and honors opt-outs", () => {
+  const GiB = 1024 ** 3;
+  const profiles = [
+    {
+      name: "4T x64 / 8GB",
+      host: { logicalCpus: 4, totalMemBytes: 8 * GiB, arch: "x64" },
+      expected: { gradleWorkers: 2, nativeConcurrency: 1, ninjaCompileJobs: 2, ninjaLinkJobs: 1 },
+    },
+    {
+      name: "8T x64 / 23.6GB",
+      host: { logicalCpus: 8, totalMemBytes: 23.6 * GiB, arch: "x64" },
+      expected: { gradleWorkers: 6, nativeConcurrency: 1, ninjaCompileJobs: 6, ninjaLinkJobs: 2 },
+    },
+    {
+      name: "12C arm64 / 18GB",
+      host: { logicalCpus: 12, totalMemBytes: 18 * GiB, arch: "arm64" },
+      expected: { gradleWorkers: 4, nativeConcurrency: 1, ninjaCompileJobs: 9, ninjaLinkJobs: 2 },
+    },
+    {
+      name: "16T x64 / 32GB",
+      host: { logicalCpus: 16, totalMemBytes: 32 * GiB, arch: "x64" },
+      expected: { gradleWorkers: 9, nativeConcurrency: 2, ninjaCompileJobs: 6, ninjaLinkJobs: 2 },
+    },
+    {
+      name: "32T x64 / 64GB",
+      host: { logicalCpus: 32, totalMemBytes: 64 * GiB, arch: "x64" },
+      expected: { gradleWorkers: 12, nativeConcurrency: 3, ninjaCompileJobs: 8, ninjaLinkJobs: 2 },
+    },
+  ];
+
+  for (const p of profiles) {
+    const res = tools.computeAdaptiveConcurrency({}, p.host);
+    assert.equal(res.gradleWorkers, p.expected.gradleWorkers, `${p.name} gradleWorkers`);
+    assert.equal(res.nativeConcurrency, p.expected.nativeConcurrency, `${p.name} nativeConcurrency`);
+    assert.equal(res.ninjaCompileJobs, p.expected.ninjaCompileJobs, `${p.name} ninjaCompileJobs`);
+    assert.equal(res.ninjaLinkJobs, p.expected.ninjaLinkJobs, `${p.name} ninjaLinkJobs`);
+  }
+
+  // Overriding EAK_NATIVE_CONCURRENCY=2 rebalances per-Ninja compile jobs automatically.
+  const rebalanced = tools.computeAdaptiveConcurrency(
+    { EAK_NATIVE_CONCURRENCY: "2" },
+    { logicalCpus: 8, totalMemBytes: 23.6 * GiB, arch: "x64" },
+  );
+  assert.equal(rebalanced.nativeConcurrency, 2);
+  assert.equal(rebalanced.ninjaCompileJobs, 3);
+  assert.equal(rebalanced.ninjaLinkJobs, 1);
+
+  // Explicit per-knob positive overrides win without disabling other knobs.
+  const custom = tools.computeAdaptiveConcurrency(
+    { EAK_GRADLE_WORKERS: "5", EAK_NINJA_JOBS: "7", EAK_NINJA_LINK_JOBS: "3" },
+    { logicalCpus: 8, totalMemBytes: 23.6 * GiB, arch: "x64" },
+  );
+  assert.equal(custom.gradleWorkers, 5);
+  assert.equal(custom.nativeConcurrency, 1);
+  assert.equal(custom.ninjaCompileJobs, 7);
+  assert.equal(custom.ninjaLinkJobs, 3);
+
+  // Individual opt-outs ("0" / "off") and global EAK_CONCURRENCY=off.
+  const offOne = tools.computeAdaptiveConcurrency(
+    { EAK_GRADLE_WORKERS: "0", EAK_NINJA_JOBS: "off" },
+    { logicalCpus: 8, totalMemBytes: 23.6 * GiB, arch: "x64" },
+  );
+  assert.equal(offOne.gradleWorkers, null);
+  assert.equal(offOne.disabled.gradleWorkers, true);
+  assert.equal(offOne.nativeConcurrency, 1);
+  assert.equal(offOne.ninjaCompileJobs, null);
+  assert.equal(offOne.disabled.ninjaCompileJobs, true);
+  assert.equal(offOne.ninjaLinkJobs, 2);
+
+  const globalOff = tools.computeAdaptiveConcurrency(
+    { EAK_CONCURRENCY: "off", EAK_NINJA_LINK_JOBS: "1" },
+    { logicalCpus: 16, totalMemBytes: 32 * GiB, arch: "x64" },
+  );
+  assert.equal(globalOff.gradleWorkers, null);
+  assert.equal(globalOff.nativeConcurrency, null);
+  assert.equal(globalOff.ninjaCompileJobs, null);
+  assert.equal(globalOff.ninjaLinkJobs, 1);
+  assert.equal(globalOff.disabled.gradleWorkers, true);
+  assert.equal(globalOff.disabled.nativeConcurrency, true);
+  assert.equal(globalOff.disabled.ninjaCompileJobs, true);
+  assert.equal(globalOff.disabled.ninjaLinkJobs, false);
+});
+
+test("cmake-cache emits BuildService limiter and CMAKE_JOB_POOLS idempotently without fno-pch-timestamp", () => {
+  const sub = buildCmakeSubprojectsSnippet(1024);
+  const app = buildAppCmakeSnippet(1024);
+
+  assert.match(sub, /abstract class KerfNativeBuildService/);
+  assert.match(sub, /kerfNativeBuildLimiter/);
+  assert.match(sub, /usesService\(kerfNativeBuildLimiter\)/);
+  assert.match(sub, /CMAKE_JOB_POOLS=/);
+  assert.match(sub, /CMAKE_JOB_POOL_COMPILE=compile/);
+  assert.match(sub, /CMAKE_JOB_POOL_LINK=link/);
+  assert.match(sub, /EAK_CONCURRENCY/);
+  assert.doesNotMatch(sub, /fno-pch-timestamp/);
+
+  assert.match(app, /CMAKE_JOB_POOLS=/);
+  assert.match(app, /CMAKE_JOB_POOL_COMPILE=compile/);
+  assert.match(app, /CMAKE_JOB_POOL_LINK=link/);
+  assert.match(app, /EAK_CONCURRENCY/);
+  assert.doesNotMatch(app, /fno-pch-timestamp/);
+
+  const rootUpserted = upsertCmakeBlock("allprojects {}\n", 1024);
+  assert.equal(upsertCmakeBlock(rootUpserted, 1024), rootUpserted);
+  const appUpserted = upsertAppCmakeBlock(
+    'android {\n  defaultConfig {\n    versionName "1.0.0"\n  }\n}\n',
+    1024,
+  );
+  assert.equal(upsertAppCmakeBlock(appUpserted, 1024), appUpserted);
+});
+
+test("runGradleWithDiagnostics forwards adaptive concurrency args, honors opt-outs, respects explicit props, and prints summary in history", () => {
+  const buildLog = require("../templates/lib/build-log.cjs");
+  const dir = makeTempDir("kerf-gradle-concurrency-");
+  const prevCache = process.env.EAK_CACHE_DIR;
+  process.env.EAK_CACHE_DIR = path.join(dir, "cache");
+  try {
+    const projectRoot = path.join(dir, "app");
+    const androidDir = path.join(projectRoot, "android");
+    fs.mkdirSync(androidDir, { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, "package.json"), JSON.stringify({ name: "conc-app" }), "utf8");
+    writeFakeGradle(
+      androidDir,
+      `
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.writeFileSync("args.json", JSON.stringify(args), "utf8");
+console.log("1 actionable task: 1 executed");
+`,
+    );
+
+    const expectedAuto = tools.computeAdaptiveConcurrency({});
+    const trace = buildLog.startBuild(projectRoot, "run");
+    const autoRes = tools.runGradleWithDiagnostics({
+      androidDir,
+      args: [":app:assembleDebug", "--no-watch-fs"],
+      env: { ...process.env },
+      trace,
+    });
+    assert.equal(autoRes.status, 0);
+    trace.finish("success");
+
+    const autoArgs = JSON.parse(fs.readFileSync(path.join(androidDir, "args.json"), "utf8"));
+    assert.ok(autoArgs.includes(`--max-workers=${expectedAuto.gradleWorkers}`));
+    assert.ok(autoArgs.includes(`-PandroidNativeBuildConcurrency=${expectedAuto.nativeConcurrency}`));
+    assert.ok(autoArgs.includes(`-PandroidCmakeCompileJobs=${expectedAuto.ninjaCompileJobs}`));
+    assert.ok(autoArgs.includes(`-PandroidCmakeLinkJobs=${expectedAuto.ninjaLinkJobs}`));
+    assert.ok(autoArgs.every((a) => !a.includes(";")));
+
+    const logs = buildLog.readBuildLogs(projectRoot);
+    assert.equal(logs[0].workers, expectedAuto.gradleWorkers);
+    assert.equal(logs[0].nativeConcurrency, expectedAuto.nativeConcurrency);
+    assert.equal(logs[0].ninjaJobs, expectedAuto.ninjaCompileJobs);
+    assert.equal(logs[0].ninjaLinkJobs, expectedAuto.ninjaLinkJobs);
+
+    const origLog = console.log;
+    const printed = [];
+    console.log = (...items) => printed.push(items.join(" "));
+    try {
+      buildLog.printHistory(projectRoot, { flags: new Set(["--last"]), positionals: ["history"] });
+    } finally {
+      console.log = origLog;
+    }
+    const summaryText = printed.join("\n");
+    assert.match(
+      summaryText,
+      new RegExp(
+        `workers=${expectedAuto.gradleWorkers} \\| native=${expectedAuto.nativeConcurrency} \\| ninja=${expectedAuto.ninjaCompileJobs}/${expectedAuto.ninjaLinkJobs}`,
+      ),
+    );
+
+    // Opt-out via EAK_CONCURRENCY=off emits =0 props and omits --max-workers.
+    const offRes = tools.runGradleWithDiagnostics({
+      androidDir,
+      args: [":app:assembleDebug", "--no-watch-fs"],
+      env: { ...process.env, EAK_CONCURRENCY: "off" },
+    });
+    assert.equal(offRes.status, 0);
+    const offArgs = JSON.parse(fs.readFileSync(path.join(androidDir, "args.json"), "utf8"));
+    assert.ok(!offArgs.some((a) => a.startsWith("--max-workers")));
+    assert.ok(offArgs.includes("-PandroidNativeBuildConcurrency=0"));
+    assert.ok(offArgs.includes("-PandroidCmakeCompileJobs=0"));
+    assert.ok(offArgs.includes("-PandroidCmakeLinkJobs=0"));
+
+    // Explicit -P props are respected and never duplicated.
+    const explicitRes = tools.runGradleWithDiagnostics({
+      androidDir,
+      args: [
+        ":app:assembleDebug",
+        "--no-watch-fs",
+        "--max-workers=3",
+        "-PandroidNativeBuildConcurrency=2",
+        "-PandroidCmakeCompileJobs=4",
+        "-PandroidCmakeLinkJobs=1",
+      ],
+      env: { ...process.env, EAK_GRADLE_WORKERS: "9", EAK_NATIVE_CONCURRENCY: "5" },
+    });
+    assert.equal(explicitRes.status, 0);
+    const explicitArgs = JSON.parse(fs.readFileSync(path.join(androidDir, "args.json"), "utf8"));
+    assert.equal(explicitArgs.filter((a) => a.startsWith("--max-workers")).length, 1);
+    assert.equal(explicitArgs.filter((a) => a.startsWith("-PandroidNativeBuildConcurrency=")).length, 1);
+    assert.equal(explicitArgs.filter((a) => a.startsWith("-PandroidCmakeCompileJobs=")).length, 1);
+    assert.equal(explicitArgs.filter((a) => a.startsWith("-PandroidCmakeLinkJobs=")).length, 1);
+    assert.ok(explicitArgs.includes("-PandroidNativeBuildConcurrency=2"));
+    assert.ok(explicitArgs.includes("-PandroidCmakeCompileJobs=4"));
+    assert.ok(explicitArgs.includes("-PandroidCmakeLinkJobs=1"));
+  } finally {
+    if (prevCache === undefined) delete process.env.EAK_CACHE_DIR;
+    else process.env.EAK_CACHE_DIR = prevCache;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("invalidateStaleAutolinkingCache clears RN autolinking.json pointing at removed node_modules layouts", () => {
+  const dir = makeTempDir("kerf-autolinking-");
+  try {
+    const androidDir = path.join(dir, "android");
+    const cacheDir = path.join(androidDir, "build", "generated", "autolinking");
+    const cacheFile = path.join(cacheDir, "autolinking.json");
+    const freshRnRoot = path.join(dir, "node_modules", "react-native");
+    fs.mkdirSync(path.join(freshRnRoot, "android"), { recursive: true });
+    const staleWorklets = path.join(
+      dir,
+      "node_modules",
+      ".pnpm",
+      "react-native-worklets@0.13._deadbeef",
+      "node_modules",
+      "react-native-worklets",
+    );
+    const staleConfig = {
+      reactNativePath: freshRnRoot,
+      dependencies: {
+        "react-native-worklets": {
+          root: staleWorklets,
+          platforms: { android: { sourceDir: path.join(staleWorklets, "android") } },
+        },
+      },
+    };
+
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify(staleConfig), "utf8");
+    fs.writeFileSync(path.join(cacheDir, "package.json.sha"), "deadbeef", "utf8");
+
+    const warnings = [];
+    const res = tools.invalidateStaleAutolinkingCache(androidDir, {
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+    assert.equal(res.invalidated, true);
+    assert.equal(res.reason, "stale-paths");
+    assert.ok(res.missing.includes(staleWorklets));
+    assert.ok(res.missing.includes(path.join(staleWorklets, "android")));
+    assert.equal(fs.existsSync(cacheDir), false);
+    assert.match(warnings.join("\n"), /Cleared stale autolinking cache/);
+
+    // Fresh caches referencing existing node_modules are preserved.
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        reactNativePath: freshRnRoot,
+        dependencies: {
+          demo: { root: dir, platforms: { android: { sourceDir: androidDir } } },
+        },
+      }),
+      "utf8",
+    );
+    const fresh = tools.invalidateStaleAutolinkingCache(androidDir, {
+      logger: { warn: () => { throw new Error("fresh cache must not warn"); } },
+    });
+    assert.equal(fresh.invalidated, false);
+    assert.equal(fresh.reason, "fresh");
+    assert.equal(fs.existsSync(cacheFile), true);
+
+    // Missing, malformed, and cleanup-error cases are handled without throwing.
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    assert.equal(tools.invalidateStaleAutolinkingCache(androidDir).reason, "missing");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(cacheFile, "{not json", "utf8");
+    assert.equal(tools.invalidateStaleAutolinkingCache(androidDir).reason, "unreadable");
+
+    // runGradleWithDiagnostics performs the invalidation before launching Gradle.
+    const fakeAndroid = path.join(dir, "fake-android");
+    const fakeCacheDir = path.join(fakeAndroid, "build", "generated", "autolinking");
+    fs.mkdirSync(fakeCacheDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeCacheDir, "autolinking.json"), JSON.stringify(staleConfig), "utf8");
+    writeFakeGradle(
+      fakeAndroid,
+      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "ran.txt"), "ok");',
+    );
+    const prevWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const gradleRes = tools.runGradleWithDiagnostics({
+        androidDir: fakeAndroid,
+        args: [":app:tasks", "--no-watch-fs"],
+        env: { ...process.env },
+      });
+      assert.equal(gradleRes.status, 0);
+    } finally {
+      console.warn = prevWarn;
+    }
+    assert.equal(fs.existsSync(fakeCacheDir), false);
+    assert.equal(fs.existsSync(path.join(fakeAndroid, "ran.txt")), true);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
